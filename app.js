@@ -100,6 +100,42 @@ function safeUrl(value) {
   }
 }
 
+function getVideoEmbed(value) {
+  if (!value) return null;
+
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+
+  const host = url.hostname.toLowerCase();
+  const youtubeHosts = ["youtube.com", "www.youtube.com", "m.youtube.com", "youtube-nocookie.com", "www.youtube-nocookie.com"];
+  let videoId = "";
+  if (youtubeHosts.includes(host) || host === "youtu.be" || host === "www.youtu.be") {
+    if (host === "youtu.be" || host === "www.youtu.be") {
+      videoId = url.pathname.split("/").filter(Boolean)[0] || "";
+    } else if (url.pathname === "/watch") {
+      videoId = url.searchParams.get("v") || "";
+    } else {
+      videoId = url.pathname.match(/^\/(?:embed|shorts|live|v)\/([^/]+)/)?.[1] || "";
+    }
+    if (!/^[\w-]{11}$/.test(videoId)) return null;
+    return { platform: "youtube", src: `https://www.youtube-nocookie.com/embed/${videoId}` };
+  }
+
+  if (["tiktok.com", "www.tiktok.com", "m.tiktok.com"].includes(host)) {
+    const match = url.pathname.match(/\/@[^/]+\/video\/(\d+)(?:\/|$)/)
+      || url.pathname.match(/^\/(?:embed\/v2|player\/v1)\/(\d+)(?:\/|$)/);
+    if (!match) return null;
+    return { platform: "tiktok", src: `https://www.tiktok.com/player/v1/${match[1]}` };
+  }
+
+  return null;
+}
+
 function showToast(message) {
   const toast = document.getElementById("toast");
   toast.textContent = message;
@@ -162,6 +198,7 @@ function openRecipe(id) {
   const recipe = recipes.find((item) => item.id === id);
   if (!recipe) return;
   const sourceUrl = safeUrl(recipe.sourceUrl);
+  const video = getVideoEmbed(recipe.videoUrl || recipe.sourceUrl);
   const instructions = (recipe.instructions || []).filter(Boolean);
   document.getElementById("recipe-detail").innerHTML = `
     <div class="detail-cover ${recipe.photo ? "" : `cover-${escapeHtml((recipe.category || "Plats").toLocaleLowerCase("fr"))}`}">${recipeCover(recipe, true)}</div>
@@ -170,6 +207,7 @@ function openRecipe(id) {
       <h2 id="dialog-title">${escapeHtml(recipe.title)}</h2>
       <p>${escapeHtml(recipe.description || "")}</p>
       <div class="detail-meta"><span>◷ ${Number(recipe.prepTime || 0)} min de préparation</span><span>♨ ${Number(recipe.cookTime || 0)} min de cuisson</span><span>♧ ${escapeHtml(recipe.servings || 4)} portions</span></div>
+      ${video ? `<section class="recipe-video-section"><h3>Vidéo de la recette</h3><div class="video-player video-player-${video.platform}"><iframe src="${escapeHtml(video.src)}" title="Vidéo de ${escapeHtml(recipe.title)}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe></div></section>` : ""}
       <h3>Ingrédients</h3><ul>${(recipe.ingredients || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>
       ${instructions.length ? `<h3>Préparation</h3><ol>${instructions.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol>` : ""}
       ${sourceUrl ? `<p><a class="source-link" href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener noreferrer">Voir la publication d’origine ↗</a></p>` : ""}
@@ -241,8 +279,16 @@ function makeRecipe(data, extra = {}) {
     description: (data.description || "").trim(),
     ingredients: linesFrom(data.ingredients || ""),
     instructions: linesFrom(data.instructions || ""),
+    videoUrl: (data.videoUrl || "").trim(),
     ...extra
   };
+}
+
+function hasValidVideoUrl(data) {
+  if (!data.videoUrl.trim()) return true;
+  if (getVideoEmbed(data.videoUrl)) return true;
+  showToast("Ajoutez un lien de vidéo YouTube ou TikTok pris en charge.");
+  return false;
 }
 
 document.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => goTo(button.dataset.view)));
@@ -285,6 +331,7 @@ document.getElementById("recipe-photo").addEventListener("change", (event) => {
 document.getElementById("recipe-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const data = Object.fromEntries(new FormData(event.currentTarget).entries());
+  if (!hasValidVideoUrl(data)) return;
   const recipe = makeRecipe(data, { photo: selectedPhoto });
   recipes.unshift(recipe);
   try {
@@ -303,6 +350,7 @@ document.getElementById("recipe-form").addEventListener("submit", (event) => {
 document.getElementById("import-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const data = Object.fromEntries(new FormData(event.currentTarget).entries());
+  if (!hasValidVideoUrl(data)) return;
   if (data.sourceUrl && !safeUrl(data.sourceUrl)) {
     showToast("Le lien doit commencer par http:// ou https://.");
     return;
