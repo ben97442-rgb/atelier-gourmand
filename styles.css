@@ -141,6 +141,9 @@ h1 em { color: #628364; font-weight: 500; }
 .detail-content h3 { margin: 19px 0 9px; font-family: var(--serif); font-size: 17px; }.detail-content ul, .detail-content ol { padding-left: 20px; color: #58645a; font-size: 12px; line-height: 1.8; }
 .detail-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }.source-link { color: var(--green); font-size: 11px; font-weight: 700; }
 .toast { position: fixed; z-index: 10; right: 25px; bottom: 22px; padding: 12px 17px; border-radius: 7px; color: #fff; background: #2f573c; box-shadow: 0 6px 20px #1e332538; font-size: 12px; opacity: 0; pointer-events: none; transform: translateY(8px); transition: .2s; }.toast.show { opacity: 1; transform: none; }
+.signature { display: flex; align-items: center; justify-content: center; gap: 9px; margin-top: 64px; padding: 20px 12px 4px; border-top: 1px solid var(--line); color: #8b938a; font-family: var(--serif); font-size: 12px; letter-spacing: .15px; }
+.signature strong { color: #526c55; font-weight: 600; }
+.signature-flourish { color: var(--orange); font-family: var(--sans); font-size: 15px; }
 
 @media (min-width: 1500px) { .main-content { padding-right: 85px; padding-left: 85px; } .recipe-cover { height: 190px; } }
 @media (max-width: 1050px) { .sidebar { width: 220px; padding-right: 17px; padding-left: 17px; }.main-content { margin-left: 220px; padding-right: 35px; padding-left: 35px; }.recipe-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }.welcome-art { right: 4%; transform: scale(.85); transform-origin: center right; } }
