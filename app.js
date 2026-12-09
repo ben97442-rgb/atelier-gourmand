@@ -365,7 +365,7 @@ function openRecipe(id) {
   editingRecipeId = null;
   const sourceUrl = safeUrl(recipe.sourceUrl);
   const video = getVideoEmbed(recipe.videoUrl || (!recipe.videoUrlDisabled ? recipe.sourceUrl : ""));
-  const instructions = (recipe.instructions || []).filter(Boolean);
+  const instructions = stepsFrom((recipe.instructions || []).join("\n"));
   const baseServings = getBaseServings(recipe);
   const selectedServings = getSelectedServings(recipe);
   document.getElementById("recipe-detail").innerHTML = `
@@ -530,7 +530,7 @@ function openRecipeEditor(recipe) {
   form.elements.namedItem("cookTime").value = Number(recipe.cookTime) || 0;
   form.elements.namedItem("ingredients").value = (recipe.ingredients || [])
     .map((ingredient) => scaleIngredient(ingredient, getBaseServings(recipe), servings)).join("\n");
-  form.elements.namedItem("instructions").value = (recipe.instructions || []).join("\n");
+  form.elements.namedItem("instructions").value = stepsFrom((recipe.instructions || []).join("\n")).join("\n");
   form.elements.namedItem("videoUrl").value = recipe.videoUrl || (!recipe.videoUrlDisabled && getVideoEmbed(recipe.sourceUrl) ? recipe.sourceUrl : "");
   editingRecipeId = recipe.id;
   document.getElementById("recipe-detail").classList.add("hidden");
@@ -592,7 +592,7 @@ function saveEditedRecipe(event) {
   const prepTime = Number(formData.prepTime);
   const cookTime = Number(formData.cookTime);
   const ingredients = linesFrom(formData.ingredients || "");
-  const instructions = linesFrom(formData.instructions || "");
+  const instructions = stepsFrom(formData.instructions || "");
   if (!title || !ingredients.length
     || !Number.isInteger(servings) || servings < 1 || servings > 100
     || !Number.isInteger(prepTime) || prepTime < 0 || prepTime > 1440
@@ -782,6 +782,14 @@ function linesFrom(text) {
   return text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 }
 
+function stepsFrom(text) {
+  return text.split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !/^\d+$/.test(line))
+    .map((line) => line.replace(/^\d+\s*[.):\-]\s*/, "").trim())
+    .filter(Boolean);
+}
+
 function makeRecipe(data, extra = {}) {
   return {
     id: crypto.randomUUID(),
@@ -792,7 +800,7 @@ function makeRecipe(data, extra = {}) {
     cookTime: Number(data.cookTime) || 0,
     description: (data.description || "").trim(),
     ingredients: linesFrom(data.ingredients || ""),
-    instructions: linesFrom(data.instructions || ""),
+    instructions: stepsFrom(data.instructions || ""),
     variants: (data.variants || "").trim(),
     videoUrl: (data.videoUrl || "").trim(),
     ...extra
