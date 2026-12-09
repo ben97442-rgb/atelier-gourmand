@@ -1,0 +1,17 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isOwner() {
+      return request.auth != null
+        && request.auth.token.email == 'ben97442@gmail.com';
+    }
+
+    match /recipe-photos/{recipeId}/{fileName} {
+      allow read: if true;
+      allow create, update: if isOwner()
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType == 'image/jpeg';
+      allow delete: if isOwner();
+    }
+  }
+}

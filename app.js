@@ -1,3 +1,45 @@
+import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
+import {
+  getAuth,
+  onAuthStateChanged,
+  signInAnonymously,
+  signInWithEmailAndPassword,
+  signOut
+} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  getFirestore,
+  onSnapshot,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc
+} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
+import {
+  deleteObject,
+  getDownloadURL,
+  getStorage,
+  ref,
+  uploadBytes
+} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-storage.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyCs3zkZTbX0qaAYjgIJAaQz3hXa1ANh_HQ",
+  authDomain: "atelier-gourmand-4f689.firebaseapp.com",
+  projectId: "atelier-gourmand-4f689",
+  storageBucket: "atelier-gourmand-4f689.firebasestorage.app",
+  messagingSenderId: "891024504391",
+  appId: "1:891024504391:web:0d467c808f42ecf42fa362"
+};
+const OWNER_EMAIL = "ben97442@gmail.com";
+const firebaseApp = initializeApp(firebaseConfig);
+const auth = getAuth(firebaseApp);
+const db = getFirestore(firebaseApp);
+const storage = getStorage(firebaseApp);
+
 const STORAGE_KEY = "le-carnet-recettes-v1";
 const SHOPPING_KEY = "le-carnet-courses-v1";
 
@@ -47,12 +89,19 @@ let selectedPhoto = "";
 let selectedImportPhoto = "";
 let editingRecipeId = null;
 let toastTimer;
+let isOwner = false;
+let cloudHasRecipes = false;
+let cloudRecipeSnapshotReceived = false;
+let localImportPending = false;
+let activeRecipeId = null;
+let stopReviewsListener = null;
 
 if (!Array.isArray(recipes)) {
   recipes = starterRecipes;
   saveRecipes();
 }
 if (!Array.isArray(shoppingItems)) shoppingItems = [];
+let localRecipesForInitialSync = JSON.parse(JSON.stringify(recipes));
 
 const views = ["recipes", "add", "import", "shopping"];
 const viewLabels = { recipes: "MES RECETTES", add: "AJOUTER UNE RECETTE", import: "IMPORTER UNE RECETTE", shopping: "LISTE DE COURSES" };
@@ -87,12 +136,250 @@ function saveShopping() {
   }
 }
 
-function exportNotebook() {
+function cloneRecipes(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function setSyncStatus(message, isError = false) {
+  const status = document.getElementById("sync-status");
+  status.textContent = message;
+  status.classList.toggle("sync-error", isError);
+}
+
+function updateOwnerControls() {
+  document.querySelectorAll('[data-view="add"], [data-view="import"], [data-go="add"]').forEach((button) => {
+    button.classList.toggle("hidden", !isOwner);
+  });
+  document.getElementById("owner-login-button").classList.toggle("hidden", isOwner);
+  document.getElementById("owner-logout-button").classList.toggle("hidden", !isOwner);
+  document.getElementById("owner-login-form").classList.toggle("hidden", isOwner);
+  document.getElementById("sync-local-button").classList.toggle(
+    "hidden",
+    !isOwner || !localImportPending || localRecipesForInitialSync.length === 0
+  );
+  if (!isOwner && ["add", "import"].includes(document.querySelector(".view.active")?.id.replace("view-", ""))) {
+    goTo("recipes");
+  }
+}
+
+function isOwnerEmail(email) {
+  return String(email || "").toLocaleLowerCase("en-US") === OWNER_EMAIL.toLocaleLowerCase("en-US");
+}
+
+function toIsoDate(value) {
+  if (value && typeof value.toDate === "function") return value.toDate().toISOString();
+  if (typeof value === "string" && !Number.isNaN(Date.parse(value))) return new Date(value).toISOString();
+  return "";
+}
+
+function reviewStatsFromList(reviews = []) {
+  const valid = reviews.filter((review) => review && Number.isInteger(Number(review.rating))
+    && Number(review.rating) >= 1 && Number(review.rating) <= 5);
+  return {
+    ratingCount: valid.length,
+    ratingTotal: valid.reduce((sum, review) => sum + Number(review.rating), 0)
+  };
+}
+
+async function uploadPhotoIfNeeded(recipe) {
+  const oldPath = recipe.photoStoragePath || "";
+  if (!String(recipe.photo || "").startsWith("data:image/")) {
+    return { oldPath, newPath: recipe.photoStoragePath || "" };
+  }
+  const blob = await (await fetch(recipe.photo)).blob();
+  const path = `recipe-photos/${recipe.id}/${crypto.randomUUID()}.jpg`;
+  await uploadBytes(ref(storage, path), blob, { contentType: "image/jpeg" });
+  recipe.photo = await getDownloadURL(ref(storage, path));
+  recipe.photoStoragePath = path;
+  return { oldPath, newPath: path };
+}
+
+function cloudRecipeData(recipe) {
+  const aggregate = reviewStatsFromList(recipe.reviews || []);
+  return {
+    title: recipe.title || "",
+    category: recipe.category || "Plats",
+    servings: Number(recipe.servings) || 4,
+    prepTime: Number(recipe.prepTime) || 0,
+    cookTime: Number(recipe.cookTime) || 0,
+    description: recipe.description || "",
+    ingredients: Array.isArray(recipe.ingredients) ? recipe.ingredients : [],
+    instructions: Array.isArray(recipe.instructions) ? recipe.instructions : [],
+    variants: recipe.variants || "",
+    videoUrl: recipe.videoUrl || "",
+    videoUrlDisabled: Boolean(recipe.videoUrlDisabled),
+    sourceUrl: recipe.sourceUrl || "",
+    photo: recipe.photo || "",
+    photoStoragePath: recipe.photoStoragePath || "",
+    emoji: recipe.emoji || "🍽️",
+    createdAt: recipe.createdAt || new Date().toISOString(),
+    ratingCount: Number.isFinite(Number(recipe.ratingCount)) ? Number(recipe.ratingCount) : aggregate.ratingCount,
+    ratingTotal: Number.isFinite(Number(recipe.ratingTotal)) ? Number(recipe.ratingTotal) : aggregate.ratingTotal
+  };
+}
+
+async function syncCloudRecipe(recipe, previousStoragePath = "") {
+  if (!isOwner) throw new Error("Connectez-vous avec le compte propriétaire pour publier les recettes.");
+  setSyncStatus("Synchronisation en cours…");
+  const previousPhoto = recipe.photo;
+  const previousPath = recipe.photoStoragePath || "";
+  let uploadedPath = "";
+  try {
+    const photoPaths = await uploadPhotoIfNeeded(recipe);
+    if (!photoPaths.oldPath && previousStoragePath) photoPaths.oldPath = previousStoragePath;
+    if (photoPaths.newPath !== photoPaths.oldPath) uploadedPath = photoPaths.newPath;
+    recipe.createdAt = recipe.createdAt || new Date().toISOString();
+    await setDoc(doc(db, "recipes", recipe.id), cloudRecipeData(recipe), { merge: true });
+    setSyncStatus("Synchronisé en direct");
+    if (photoPaths.oldPath && photoPaths.oldPath !== photoPaths.newPath) {
+      try {
+        await deleteObject(ref(storage, photoPaths.oldPath));
+      } catch (error) {
+        setSyncStatus("Synchronisé; nettoyage photo à vérifier", true);
+        console.error("La recette est publiée, mais l’ancienne photo n’a pas pu être supprimée.", error);
+      }
+    }
+  } catch (error) {
+    recipe.photo = previousPhoto;
+    recipe.photoStoragePath = previousPath;
+    if (uploadedPath) {
+      try {
+        await deleteObject(ref(storage, uploadedPath));
+      } catch (cleanupError) {
+        console.error("Impossible de supprimer la photo téléversée après l’échec de la publication.", cleanupError);
+      }
+    }
+    throw error;
+  }
+}
+
+async function persistNewRecipe(recipe) {
+  let cloudSyncFailed = false;
+  let localCacheFailed = false;
+  try {
+    await syncCloudRecipe(recipe);
+  } catch (error) {
+    cloudSyncFailed = true;
+    console.error("La recette n’a pas pu être publiée dans Firestore.", error);
+  }
+  try {
+    saveRecipes();
+  } catch (error) {
+    localCacheFailed = true;
+    console.error("La recette n’a pas pu être mise en cache sur cet appareil.", error);
+  }
+  return { cloudSyncFailed, localCacheFailed };
+}
+
+async function publishLocalRecipes() {
+  if (!isOwner || !localImportPending) return;
+  const button = document.getElementById("sync-local-button");
+  if (!window.confirm(`Publier ${localRecipesForInitialSync.length} recette(s) de cet appareil dans le carnet partagé ?`)) return;
+  button.disabled = true;
+  try {
+    for (const recipe of localRecipesForInitialSync) {
+      recipe.createdAt = recipe.createdAt || new Date().toISOString();
+      Object.assign(recipe, reviewStatsFromList(recipe.reviews || []));
+      await syncCloudRecipe(recipe);
+      for (const review of recipe.reviews || []) {
+        if (!Number.isInteger(Number(review.rating)) || Number(review.rating) < 1 || Number(review.rating) > 5) continue;
+        const sourceId = String(review.id || "");
+        const reviewId = `legacy-${/^[A-Za-z0-9_-]+$/.test(sourceId) ? sourceId : crypto.randomUUID()}`;
+        await setDoc(doc(db, "recipes", recipe.id, "reviews", reviewId), {
+          uid: "legacy",
+          name: String(review.name || "Visiteur").slice(0, 50),
+          comment: String(review.comment || "").slice(0, 500),
+          rating: Number(review.rating),
+          createdAt: toIsoDate(review.createdAt) || new Date().toISOString()
+        });
+      }
+    }
+    localImportPending = false;
+    updateOwnerControls();
+    if (document.getElementById("owner-auth-dialog").open) document.getElementById("owner-auth-dialog").close();
+    showToast("Les recettes de cet appareil sont publiées dans le carnet partagé.");
+  } catch (error) {
+    console.error("Impossible de publier les recettes locales dans Firestore.", error);
+    showToast("La synchronisation a échoué. Vérifiez la connexion et les règles Firestore/Storage.");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function startRecipeSync() {
+  onSnapshot(collection(db, "recipes"), (snapshot) => {
+    const isFirstSnapshot = !cloudRecipeSnapshotReceived;
+    cloudHasRecipes = !snapshot.empty;
+    if (isFirstSnapshot) localImportPending = !cloudHasRecipes;
+    if (cloudHasRecipes || cloudRecipeSnapshotReceived) {
+      const oldRecipes = recipes;
+      recipes = snapshot.docs.map((recipeDoc) => {
+        const data = recipeDoc.data();
+        const previous = oldRecipes.find((item) => item.id === recipeDoc.id);
+        return {
+          ...data,
+          id: recipeDoc.id,
+          createdAt: toIsoDate(data.createdAt),
+          reviews: [],
+          cloudReviews: true,
+          adjustedServings: previous?.adjustedServings
+        };
+      }).sort((a, b) => Date.parse(b.createdAt || "") - Date.parse(a.createdAt || ""));
+      if (!localImportPending) localRecipesForInitialSync = cloneRecipes(recipes);
+      try {
+        saveRecipes();
+      } catch (error) {
+        console.error("Les recettes Firestore sont à jour, mais le cache local n’a pas pu être actualisé.", error);
+      }
+    }
+    cloudRecipeSnapshotReceived = true;
+    setSyncStatus(cloudHasRecipes ? "Synchronisé en direct" : "Carnet partagé prêt");
+    updateOwnerControls();
+    if (isOwner && localImportPending && localRecipesForInitialSync.length > 0) {
+      const authDialog = document.getElementById("owner-auth-dialog");
+      if (!authDialog.open) authDialog.showModal();
+    }
+    renderRecipes();
+    if (activeRecipeId && document.getElementById("recipe-dialog").open) {
+      const activeRecipe = recipes.find((item) => item.id === activeRecipeId);
+      if (activeRecipe) refreshActiveRecipe(activeRecipe);
+      else {
+        document.getElementById("recipe-dialog").close();
+        activeRecipeId = null;
+      }
+    }
+  }, (error) => {
+    console.error("Impossible de synchroniser les recettes Firestore.", error);
+    setSyncStatus("Synchronisation indisponible", true);
+    showToast("Connexion au carnet partagé impossible. Les données locales restent disponibles.");
+  });
+}
+
+async function exportNotebook() {
+  let exportedRecipes;
+  let cloudReviewsIncluded = true;
+  try {
+    exportedRecipes = await Promise.all(recipes.map(async (recipe) => {
+      const snapshot = await getDocs(collection(db, "recipes", recipe.id, "reviews"));
+      return {
+        ...recipe,
+        reviews: snapshot.docs.map((reviewDoc) => ({
+          id: reviewDoc.id,
+          ...reviewDoc.data(),
+          createdAt: toIsoDate(reviewDoc.data().createdAt)
+        }))
+      };
+    }));
+  } catch (error) {
+    console.error("Impossible de récupérer tous les avis pour la sauvegarde.", error);
+    cloudReviewsIncluded = false;
+    exportedRecipes = cloneRecipes(recipes);
+  }
   const backup = {
     format: "le-carnet-backup",
     version: 1,
     exportedAt: new Date().toISOString(),
-    recipes,
+    recipes: exportedRecipes,
     shoppingItems
   };
   const date = new Date().toISOString().slice(0, 10);
@@ -107,7 +394,9 @@ function exportNotebook() {
     link.hidden = true;
     document.body.appendChild(link);
     link.click();
-    showToast(`Sauvegarde JSON téléchargée (${recipes.length} recettes).`);
+    showToast(cloudReviewsIncluded
+      ? `Sauvegarde JSON téléchargée (${recipes.length} recettes).`
+      : "Sauvegarde locale téléchargée; les avis partagés n’ont pas pu être récupérés.");
   } catch (error) {
     console.error("Impossible de créer la sauvegarde JSON.", error);
     showToast("L’export a échoué. Vérifiez l’espace disponible sur votre appareil.");
@@ -275,6 +564,11 @@ function showToast(message) {
 
 function goTo(view) {
   if (!views.includes(view)) return;
+  if (["add", "import"].includes(view) && !isOwner) {
+    document.getElementById("owner-auth-dialog").showModal();
+    showToast("Connectez-vous comme propriétaire pour modifier le carnet.");
+    return;
+  }
   document.querySelectorAll(".view").forEach((section) => section.classList.toggle("active", section.id === `view-${view}`));
   document.querySelectorAll(".nav-link").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
   document.getElementById("breadcrumb-current").textContent = viewLabels[view];
@@ -301,6 +595,12 @@ function attachRecipePhotoFallback(image, recipe, notify = true) {
   }, { once: true });
 }
 
+function isNewRecipe(recipe) {
+  const createdAt = Date.parse(toIsoDate(recipe.createdAt) || "");
+  const age = Date.now() - createdAt;
+  return Number.isFinite(createdAt) && age >= 0 && age <= 7 * 24 * 60 * 60 * 1000;
+}
+
 function renderRecipes() {
   const query = document.getElementById("recipe-search").value.trim().toLocaleLowerCase("fr");
   const visible = recipes.filter((recipe) => {
@@ -317,6 +617,7 @@ function renderRecipes() {
         <div class="recipe-cover ${getPhotoSource(recipe.photo) ? "" : `cover-${escapeHtml((recipe.category || "Plats").toLocaleLowerCase("fr"))}`}">
           ${recipeCover(recipe)}
           <span class="cover-tag">${escapeHtml(recipe.category || "Recette")}</span>
+          ${isNewRecipe(recipe) ? '<span class="new-recipe-badge">Nouveau</span>' : ""}
         </div>
         <div class="recipe-card-body">
           <h3>${escapeHtml(recipe.title)}</h3>
@@ -342,6 +643,11 @@ function renderRecipes() {
 }
 
 function getReviewStats(recipe) {
+  if (recipe.cloudReviews && !recipe.reviewsLoaded) {
+    const count = Number(recipe.ratingCount) || 0;
+    const total = Number(recipe.ratingTotal) || 0;
+    return { reviews: [], average: count ? total / count : 0, count };
+  }
   const reviews = Array.isArray(recipe.reviews)
     ? recipe.reviews.filter((review) => review && Number.isInteger(Number(review.rating)) && Number(review.rating) >= 1 && Number(review.rating) <= 5)
     : [];
@@ -374,9 +680,15 @@ function renderRecipeReviews(recipe) {
     ? `<strong class="review-average">${average.toFixed(1).replace(".", ",")}<span> / 5</span></strong>${renderStars(average)}<span class="review-count">${count} avis</span>`
     : `<strong class="review-average">—<span> / 5</span></strong>${renderStars(0)}<span class="review-count">Aucun avis pour le moment</span>`;
 
-  list.innerHTML = count
-    ? [...reviews].reverse().map((review) => {
-      const date = review.createdAt ? new Date(review.createdAt) : null;
+  list.innerHTML = recipe.cloudReviews && !recipe.reviewsLoaded
+    ? (recipe.reviewsLoadFailed
+      ? `<p class="reviews-empty">Les avis sont temporairement indisponibles.</p>`
+      : count
+      ? `<p class="reviews-empty">Chargement des avis…</p>`
+      : `<p class="reviews-empty">Soyez le premier à partager votre avis sur cette recette.</p>`)
+    : count
+    ? [...reviews].sort((a, b) => Date.parse(toIsoDate(b.createdAt) || "") - Date.parse(toIsoDate(a.createdAt) || "")).map((review) => {
+      const date = review.createdAt ? new Date(toIsoDate(review.createdAt)) : null;
       const dateLabel = date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString("fr-FR") : "";
       return `<article class="review-item">
         <div class="review-item-head"><strong>${escapeHtml(review.name || "Visiteur")}</strong>${renderStars(Number(review.rating))}<time>${escapeHtml(dateLabel)}</time></div>
@@ -386,9 +698,98 @@ function renderRecipeReviews(recipe) {
     : `<p class="reviews-empty">Soyez le premier à partager votre avis sur cette recette.</p>`;
 }
 
+function watchRecipeReviews(recipe) {
+  if (stopReviewsListener) stopReviewsListener();
+  recipe.reviewsLoaded = false;
+  recipe.reviewsLoadFailed = false;
+  stopReviewsListener = onSnapshot(collection(db, "recipes", recipe.id, "reviews"), (snapshot) => {
+    if (activeRecipeId !== recipe.id) return;
+    const currentRecipe = recipes.find((item) => item.id === recipe.id) || recipe;
+    currentRecipe.reviews = snapshot.docs.map((reviewDoc) => ({ id: reviewDoc.id, ...reviewDoc.data() }));
+    currentRecipe.reviewsLoaded = true;
+    currentRecipe.reviewsLoadFailed = false;
+    renderRecipeReviews(currentRecipe);
+    renderRecipes();
+  }, (error) => {
+    console.error(`Impossible de charger les avis de « ${recipe.title} ».`, error);
+    const currentRecipe = recipes.find((item) => item.id === recipe.id) || recipe;
+    currentRecipe.reviewsLoadFailed = true;
+    renderRecipeReviews(currentRecipe);
+    showToast("Les avis ne peuvent pas être chargés pour le moment.");
+  });
+}
+
+function refreshActiveRecipe(recipe) {
+  const dialog = document.getElementById("recipe-dialog");
+  if (!dialog.open || !recipe || !document.getElementById("recipe-edit-panel").classList.contains("hidden")) return;
+  const form = document.getElementById("review-form");
+  const draft = form ? {
+    name: form.elements.namedItem("reviewName").value,
+    comment: form.elements.namedItem("reviewComment").value,
+    rating: form.querySelector("input[name='reviewRating']:checked")?.value || ""
+  } : null;
+  openRecipe(recipe.id);
+  if (!draft) return;
+  const updatedForm = document.getElementById("review-form");
+  updatedForm.elements.namedItem("reviewName").value = draft.name;
+  updatedForm.elements.namedItem("reviewComment").value = draft.comment;
+  if (draft.rating) {
+    const ratingInput = updatedForm.querySelector(`input[name='reviewRating'][value="${draft.rating}"]`);
+    ratingInput.checked = true;
+    updatedForm.querySelectorAll(".star-picker label").forEach((label) => {
+      label.classList.toggle("selected", Number(label.dataset.rating) <= Number(draft.rating));
+    });
+  }
+}
+
+async function submitReview(recipe, review) {
+  let user = auth.currentUser;
+  if (!user) {
+    const credential = await signInAnonymously(auth);
+    user = credential.user;
+  }
+  const recipeRef = doc(db, "recipes", recipe.id);
+  const reviewRef = doc(db, "recipes", recipe.id, "reviews", user.uid);
+  await runTransaction(db, async (transaction) => {
+    const recipeSnapshot = await transaction.get(recipeRef);
+    const reviewSnapshot = await transaction.get(reviewRef);
+    if (!recipeSnapshot.exists()) throw new Error("Cette recette n’est pas encore publiée dans le carnet partagé.");
+    if (reviewSnapshot.exists()) throw new Error("Un avis a déjà été publié avec ce compte pour cette recette.");
+    const data = recipeSnapshot.data();
+    const ratingCount = Number(data.ratingCount) || 0;
+    const ratingTotal = Number(data.ratingTotal) || 0;
+    transaction.set(reviewRef, {
+      uid: user.uid,
+      name: review.name,
+      comment: review.comment,
+      rating: review.rating,
+      createdAt: serverTimestamp()
+    });
+    transaction.update(recipeRef, {
+      ratingCount: ratingCount + 1,
+      ratingTotal: ratingTotal + review.rating
+    });
+  });
+}
+
+async function deleteCloudRecipe(recipe) {
+  if (!isOwner) throw new Error("Seul le propriétaire peut supprimer une recette.");
+  const reviewSnapshot = await getDocs(collection(db, "recipes", recipe.id, "reviews"));
+  for (const reviewDoc of reviewSnapshot.docs) await deleteDoc(reviewDoc.ref);
+  await deleteDoc(doc(db, "recipes", recipe.id));
+  if (recipe.photoStoragePath) {
+    try {
+      await deleteObject(ref(storage, recipe.photoStoragePath));
+    } catch (error) {
+      console.error("La recette a été supprimée, mais sa photo Cloud Storage n’a pas pu être supprimée.", error);
+    }
+  }
+}
+
 function openRecipe(id) {
   const recipe = recipes.find((item) => item.id === id);
   if (!recipe) return;
+  activeRecipeId = id;
   document.getElementById("recipe-detail").classList.remove("hidden");
   document.getElementById("recipe-edit-panel").classList.add("hidden");
   document.getElementById("recipe-dialog").setAttribute("aria-labelledby", "dialog-title");
@@ -400,14 +801,14 @@ function openRecipe(id) {
   const selectedServings = getSelectedServings(recipe);
   document.getElementById("recipe-detail").innerHTML = `
     <div class="detail-cover ${getPhotoSource(recipe.photo) ? "" : `cover-${escapeHtml((recipe.category || "Plats").toLocaleLowerCase("fr"))}`}">${recipeCover(recipe, true)}</div>
-    <div class="detail-photo-actions">
+    ${isOwner ? `<div class="detail-photo-actions">
       <button class="button button-outline" id="change-recipe-photo" type="button">Ajouter ou changer la photo</button>
       <input id="existing-recipe-photo-file" type="file" accept="image/*" hidden>
       <div class="detail-photo-url">
         <input id="existing-recipe-photo-url" type="url" value="${escapeHtml(getPhotoSource(recipe.photo).startsWith("data:image/") ? "" : getPhotoSource(recipe.photo))}" placeholder="https://exemple.fr/ma-photo.jpg" aria-label="URL de la photo">
         <button class="button button-outline" id="save-recipe-photo-url" type="button">Utiliser l’URL</button>
       </div>
-    </div>
+    </div>` : ""}
     <div class="detail-content">
       <p class="eyebrow"><span class="eyebrow-line"></span> ${escapeHtml(recipe.category || "RECETTE").toLocaleUpperCase("fr")}</p>
       <h2 id="dialog-title">${escapeHtml(recipe.title)}</h2>
@@ -422,18 +823,18 @@ function openRecipe(id) {
       ${instructions.length ? `<h3>Préparation</h3><ol>${instructions.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol>` : ""}
       <section class="recipe-variants-section">
         <h3>Variantes, astuces et explications d’épices</h3>
-        <form id="variants-form">
+        ${isOwner ? `<form id="variants-form">
           <label class="sr-only" for="recipe-variants">Variantes, astuces et explications d’épices</label>
           <textarea id="recipe-variants" name="variants" rows="4" maxlength="1500" placeholder="Ajoutez ici vos variantes, astuces de préparation ou explications sur les épices…">${escapeHtml(recipe.variants || "")}</textarea>
           <button class="button button-outline" type="submit">Enregistrer ces notes</button>
-        </form>
+        </form>` : `<p>${escapeHtml(recipe.variants || "Aucune variante ou astuce publiée pour le moment.")}</p>`}
       </section>
       ${sourceUrl ? `<p><a class="source-link" href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener noreferrer">Voir la publication d’origine ↗</a></p>` : ""}
-      <div class="detail-actions"><button class="button button-outline" id="edit-recipe" type="button">Modifier la recette</button><button class="button button-primary" id="add-recipe-to-list">＋ Ajouter les ingrédients aux courses</button><button class="button button-outline" id="delete-recipe">Supprimer la recette</button></div>
+      <div class="detail-actions">${isOwner ? `<button class="button button-outline" id="edit-recipe" type="button">Modifier la recette</button>` : ""}<button class="button button-primary" id="add-recipe-to-list">＋ Ajouter les ingrédients aux courses</button>${isOwner ? `<button class="button button-outline" id="delete-recipe">Supprimer la recette</button>` : ""}</div>
       <section class="reviews-section">
         <h3>Avis et notes</h3>
         <div class="reviews-summary" id="reviews-summary"></div>
-        <p class="review-storage-note">Les avis sont enregistrés dans ce navigateur.</p>
+        <p class="review-storage-note">Les avis sont partagés en direct avec les visiteurs. Un avis par compte et par recette.</p>
         <form class="review-form" id="review-form">
           <fieldset class="rating-fieldset">
             <legend>Votre note <span aria-hidden="true">*</span></legend>
@@ -451,45 +852,52 @@ function openRecipe(id) {
   renderRecipeReviews(recipe);
   const detailPhoto = document.querySelector("#recipe-detail .recipe-photo-image");
   if (detailPhoto) attachRecipePhotoFallback(detailPhoto, recipe);
-  document.getElementById("change-recipe-photo").addEventListener("click", () => document.getElementById("existing-recipe-photo-file").click());
-  document.getElementById("existing-recipe-photo-file").addEventListener("change", async (event) => {
-    const file = event.target.files[0];
-    if (!file) return;
-    try {
-      updateRecipePhoto(recipe, await resizePhotoFile(file));
-    } catch (error) {
-      showToast(error.message || "Cette photo n’a pas pu être traitée.");
-    } finally {
-      event.target.value = "";
-    }
-  });
-  document.getElementById("save-recipe-photo-url").addEventListener("click", () => {
-    const photoUrl = document.getElementById("existing-recipe-photo-url").value.trim();
-    const source = safeUrl(photoUrl);
-    if (!source) {
-      showToast("Collez une URL d’image valide en http ou https.");
-      return;
-    }
-    updateRecipePhoto(recipe, source);
-  });
-  document.getElementById("variants-form").addEventListener("submit", (event) => {
-    event.preventDefault();
-    const previousVariants = recipe.variants || "";
-    recipe.variants = document.getElementById("recipe-variants").value.trim();
-    try {
-      saveRecipes();
-    } catch {
-      recipe.variants = previousVariants;
-      return;
-    }
-    showToast("Variantes et astuces enregistrées.");
-  });
+  if (isOwner) {
+    document.getElementById("change-recipe-photo").addEventListener("click", () => document.getElementById("existing-recipe-photo-file").click());
+    document.getElementById("existing-recipe-photo-file").addEventListener("change", async (event) => {
+      const file = event.target.files[0];
+      if (!file) return;
+      try {
+        await updateRecipePhoto(recipe, await resizePhotoFile(file));
+      } catch (error) {
+        showToast(error.message || "Cette photo n’a pas pu être traitée.");
+      } finally {
+        event.target.value = "";
+      }
+    });
+    document.getElementById("save-recipe-photo-url").addEventListener("click", () => {
+      const photoUrl = document.getElementById("existing-recipe-photo-url").value.trim();
+      const source = safeUrl(photoUrl);
+      if (!source) {
+        showToast("Collez une URL d’image valide en http ou https.");
+        return;
+      }
+      updateRecipePhoto(recipe, source);
+    });
+    document.getElementById("variants-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      recipe.variants = document.getElementById("recipe-variants").value.trim();
+      try {
+        saveRecipes();
+      } catch {
+        return;
+      }
+      try {
+        await syncCloudRecipe(recipe);
+      } catch (error) {
+        console.error("Impossible de synchroniser les variantes.", error);
+        showToast("Les variantes sont gardées sur cet appareil, mais n’ont pas pu être partagées.");
+        return;
+      }
+      showToast("Variantes et astuces partagées.");
+    });
+  }
   document.querySelectorAll(".star-picker input[name='reviewRating']").forEach((input) => input.addEventListener("change", () => {
     document.querySelectorAll(".star-picker label").forEach((label) => {
       label.classList.toggle("selected", Number(label.dataset.rating) <= Number(input.value));
     });
   }));
-  document.getElementById("review-form").addEventListener("submit", (event) => {
+  document.getElementById("review-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
     const name = String(formData.get("reviewName") || "").trim();
@@ -500,25 +908,16 @@ function openRecipe(id) {
       return;
     }
 
-    const previousReviews = recipe.reviews;
-    recipe.reviews = [...(Array.isArray(recipe.reviews) ? recipe.reviews : []), {
-      id: crypto.randomUUID(),
-      name,
-      comment,
-      rating,
-      createdAt: new Date().toISOString()
-    }];
     try {
-      saveRecipes();
-    } catch {
-      recipe.reviews = previousReviews;
+      await submitReview(recipe, { name, comment, rating });
+    } catch (error) {
+      console.error("Impossible de publier cet avis dans Firestore.", error);
+      showToast(error.message || "L’avis n’a pas pu être publié. Réessayez plus tard.");
       return;
     }
     event.currentTarget.reset();
     document.querySelectorAll(".star-picker label").forEach((label) => label.classList.remove("selected"));
-    renderRecipeReviews(recipe);
-    renderRecipes();
-    showToast("Merci pour votre avis !");
+    showToast("Merci pour votre avis, il est maintenant partagé.");
   });
   const servingsInput = document.getElementById("recipe-servings");
   servingsInput.addEventListener("input", () => {
@@ -539,16 +938,31 @@ function openRecipe(id) {
     updateRecipePortions(recipe, nextServings);
   }));
   document.getElementById("add-recipe-to-list").addEventListener("click", () => addRecipeIngredients(recipe));
-  document.getElementById("edit-recipe").addEventListener("click", () => openRecipeEditor(recipe));
-  document.getElementById("delete-recipe").addEventListener("click", () => {
+  if (isOwner) {
+    document.getElementById("edit-recipe").addEventListener("click", () => openRecipeEditor(recipe));
+  }
+  document.getElementById("delete-recipe")?.addEventListener("click", async () => {
     if (!window.confirm(`Supprimer « ${recipe.title} » de votre carnet ?`)) return;
-    recipes = recipes.filter((item) => item.id !== recipe.id);
-    saveRecipes();
-    document.getElementById("recipe-dialog").close();
-    renderRecipes();
-    showToast("Recette supprimée.");
+    try {
+      await deleteCloudRecipe(recipe);
+      recipes = recipes.filter((item) => item.id !== recipe.id);
+      try {
+        saveRecipes();
+      } catch (error) {
+        console.error("La recette est supprimée du carnet partagé, mais le cache local n’a pas été actualisé.", error);
+      }
+      document.getElementById("recipe-dialog").close();
+      activeRecipeId = null;
+      renderRecipes();
+      showToast("Recette supprimée du carnet partagé.");
+    } catch (error) {
+      console.error("Impossible de supprimer la recette dans Firestore.", error);
+      showToast("La recette n’a pas pu être supprimée. Vérifiez la connexion.");
+    }
   });
-  document.getElementById("recipe-dialog").showModal();
+  watchRecipeReviews(recipe);
+  const dialog = document.getElementById("recipe-dialog");
+  if (!dialog.open) dialog.showModal();
 }
 
 function openRecipeEditor(recipe) {
@@ -608,7 +1022,7 @@ function updateShoppingForEditedRecipe(recipe, previousIngredients, nextIngredie
   return { items: changed ? updatedItems : shoppingItems, changed };
 }
 
-function saveEditedRecipe(event) {
+async function saveEditedRecipe(event) {
   event.preventDefault();
   const recipe = recipes.find((item) => item.id === editingRecipeId);
   if (!recipe) {
@@ -672,29 +1086,33 @@ function saveEditedRecipe(event) {
     return;
   }
 
+  let cloudSyncFailed = false;
+  try {
+    await syncCloudRecipe(recipe);
+  } catch (error) {
+    cloudSyncFailed = true;
+    console.error("La recette a été enregistrée localement, mais sa synchronisation a échoué.", error);
+  }
   event.currentTarget.reset();
   document.getElementById("recipe-dialog").close();
   renderRecipes();
   renderShopping();
   openRecipe(recipe.id);
-  showToast("La recette a été modifiée et enregistrée sur cet appareil.");
+  showToast(cloudSyncFailed
+    ? "Modification enregistrée sur cet appareil, mais non partagée. Vérifiez la connexion."
+    : "La recette modifiée est maintenant partagée.");
 }
 
-function updateRecipePhoto(recipe, photo) {
+async function updateRecipePhoto(recipe, photo) {
   const source = getPhotoSource(photo);
   if (!source) {
     showToast("Choisissez une image ou collez une URL valide en http ou https.");
     return false;
   }
 
-  const previousPhoto = recipe.photo;
+  const previousStoragePath = recipe.photoStoragePath || "";
   recipe.photo = source;
-  try {
-    saveRecipes();
-  } catch {
-    recipe.photo = previousPhoto;
-    return false;
-  }
+  if (!source.startsWith("data:image/")) recipe.photoStoragePath = "";
 
   renderRecipes();
   const detailCover = document.querySelector("#recipe-detail .detail-cover");
@@ -706,7 +1124,25 @@ function updateRecipePhoto(recipe, photo) {
   }
   const photoUrlInput = document.getElementById("existing-recipe-photo-url");
   if (photoUrlInput) photoUrlInput.value = source.startsWith("data:image/") ? "" : source;
-  showToast("Photo de la recette mise à jour.");
+  let cloudSyncFailed = false;
+  try {
+    await syncCloudRecipe(recipe, previousStoragePath);
+  } catch (error) {
+    cloudSyncFailed = true;
+    console.error("Impossible de synchroniser la photo de la recette.", error);
+  }
+  try {
+    saveRecipes();
+  } catch (error) {
+    console.error("Impossible d’enregistrer localement la photo de la recette.", error);
+    showToast(cloudSyncFailed
+      ? "La photo n’a pas pu être sauvegardée ni partagée."
+      : "Photo partagée, mais impossible de la mettre en cache sur cet appareil.");
+    return false;
+  }
+  showToast(cloudSyncFailed
+    ? "Photo gardée sur cet appareil, mais non partagée. Vérifiez la connexion."
+    : "Photo partagée avec les visiteurs.");
   return true;
 }
 
@@ -823,6 +1259,7 @@ function stepsFrom(text) {
 function makeRecipe(data, extra = {}) {
   return {
     id: crypto.randomUUID(),
+    createdAt: new Date().toISOString(),
     title: data.title.trim(),
     category: data.category || "Plats",
     servings: Number(data.servings) || 4,
@@ -930,7 +1367,7 @@ document.querySelector('#import-form [name="photoUrl"]').addEventListener("chang
   });
 });
 
-document.getElementById("recipe-form").addEventListener("submit", (event) => {
+document.getElementById("recipe-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const data = Object.fromEntries(new FormData(event.currentTarget).entries());
   if (!hasValidVideoUrl(data)) return;
@@ -942,20 +1379,19 @@ document.getElementById("recipe-form").addEventListener("submit", (event) => {
   }
   const recipe = makeRecipe(data, { photo });
   recipes.unshift(recipe);
-  try {
-    saveRecipes();
-  } catch {
-    recipes.shift();
-    return;
-  }
+  const { cloudSyncFailed, localCacheFailed } = await persistNewRecipe(recipe);
   event.currentTarget.reset();
   selectedPhoto = "";
   resetPhotoPreview(document.getElementById("photo-preview"));
   goTo("recipes");
-  showToast("Votre recette a rejoint le carnet !");
+  showToast(cloudSyncFailed
+    ? "Recette non partagée. Vérifiez la connexion; la copie locale est conservée si possible."
+    : localCacheFailed
+    ? "Recette partagée, mais non mise en cache sur cet appareil."
+    : "Votre recette a rejoint le carnet partagé !");
 });
 
-document.getElementById("import-form").addEventListener("submit", (event) => {
+document.getElementById("import-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const data = Object.fromEntries(new FormData(event.currentTarget).entries());
   if (!hasValidVideoUrl(data)) return;
@@ -971,17 +1407,16 @@ document.getElementById("import-form").addEventListener("submit", (event) => {
   }
   const recipe = makeRecipe(data, { sourceUrl: safeUrl(data.sourceUrl), photo });
   recipes.unshift(recipe);
-  try {
-    saveRecipes();
-  } catch {
-    recipes.shift();
-    return;
-  }
+  const { cloudSyncFailed, localCacheFailed } = await persistNewRecipe(recipe);
   event.currentTarget.reset();
   selectedImportPhoto = "";
   resetPhotoPreview(document.getElementById("import-photo-preview"));
   goTo("recipes");
-  showToast("Recette importée dans votre carnet !");
+  showToast(cloudSyncFailed
+    ? "Recette non partagée. Vérifiez la connexion; la copie locale est conservée si possible."
+    : localCacheFailed
+    ? "Recette partagée, mais non mise en cache sur cet appareil."
+    : "Recette importée dans le carnet partagé !");
 });
 
 document.getElementById("shopping-form").addEventListener("submit", (event) => {
@@ -1011,6 +1446,66 @@ document.getElementById("cancel-recipe-edit").addEventListener("click", () => {
   document.getElementById("recipe-dialog").setAttribute("aria-labelledby", "dialog-title");
 });
 document.getElementById("edit-recipe-form").addEventListener("submit", saveEditedRecipe);
+document.getElementById("owner-login-button").addEventListener("click", () => {
+  document.getElementById("owner-auth-dialog").showModal();
+});
+document.getElementById("owner-auth-close").addEventListener("click", () => {
+  document.getElementById("owner-auth-dialog").close();
+});
+document.getElementById("owner-auth-dialog").addEventListener("click", (event) => {
+  if (event.target === event.currentTarget) event.currentTarget.close();
+});
+document.getElementById("owner-login-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const formData = new FormData(event.currentTarget);
+  const email = String(formData.get("email") || "").trim();
+  const password = String(formData.get("password") || "");
+  if (!isOwnerEmail(email)) {
+    showToast("Cette adresse ne correspond pas au compte propriétaire configuré.");
+    return;
+  }
+  try {
+    const credential = await signInWithEmailAndPassword(auth, email, password);
+    isOwner = isOwnerEmail(credential.user.email);
+    updateOwnerControls();
+    event.currentTarget.reset();
+    if (!localImportPending || localRecipesForInitialSync.length === 0) {
+      document.getElementById("owner-auth-dialog").close();
+    }
+  } catch (error) {
+    console.error("La connexion propriétaire a échoué.", error);
+    showToast("Connexion impossible. Vérifiez le compte Firebase et son mot de passe.");
+  }
+});
+document.getElementById("owner-logout-button").addEventListener("click", async () => {
+  try {
+    await signOut(auth);
+  } catch (error) {
+    console.error("La déconnexion Firebase a échoué.", error);
+    showToast("La déconnexion n’a pas abouti.");
+  }
+});
+document.getElementById("sync-local-button").addEventListener("click", publishLocalRecipes);
+document.getElementById("recipe-dialog").addEventListener("close", () => {
+  if (stopReviewsListener) stopReviewsListener();
+  stopReviewsListener = null;
+  activeRecipeId = null;
+});
+
+onAuthStateChanged(auth, (user) => {
+  const wasOwner = isOwner;
+  isOwner = isOwnerEmail(user?.email);
+  updateOwnerControls();
+  if (isOwner && localImportPending && localRecipesForInitialSync.length > 0) {
+    const authDialog = document.getElementById("owner-auth-dialog");
+    if (!authDialog.open) authDialog.showModal();
+  }
+  if (wasOwner !== isOwner && activeRecipeId) {
+    const activeRecipe = recipes.find((item) => item.id === activeRecipeId);
+    if (activeRecipe) refreshActiveRecipe(activeRecipe);
+  }
+});
+startRecipeSync();
 
 renderRecipes();
 renderShopping();

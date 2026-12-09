@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
-  <script src="app.js" defer></script>
+  <script type="module" src="app.js"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -24,8 +24,8 @@
       <p class="sidebar-caption">VOTRE CUISINE, VOS HISTOIRES</p>
       <nav class="main-nav" aria-label="Navigation principale">
         <button class="nav-link active" data-view="recipes"><span class="nav-icon">⌂</span>Mes recettes</button>
-        <button class="nav-link" data-view="add"><span class="nav-icon">＋</span>Ajouter une recette</button>
-        <button class="nav-link" data-view="import"><span class="nav-icon">↧</span>Importer une recette</button>
+        <button class="nav-link hidden" data-view="add"><span class="nav-icon">＋</span>Ajouter une recette</button>
+        <button class="nav-link hidden" data-view="import"><span class="nav-icon">↧</span>Importer une recette</button>
         <button class="nav-link" data-view="shopping"><span class="nav-icon">▤</span>Liste de courses <span class="nav-count" id="shopping-count">0</span></button>
         <button class="nav-link" data-action="export" type="button" title="Télécharger une sauvegarde JSON"><span class="nav-icon">⇩</span>Exporter le carnet <span class="export-label">(JSON)</span></button>
       </nav>
@@ -33,13 +33,18 @@
         <span class="note-icon">♡</span>
         <p>Les bonnes recettes sont faites pour être partagées… ou gardées secrètes.</p>
       </div>
-      <div class="sidebar-footer"><span class="status-dot"></span>Enregistré sur cet appareil</div>
+      <div class="sidebar-footer"><span class="status-dot"></span>Recettes et avis partagés en direct</div>
     </aside>
 
     <main class="main-content">
       <header class="topbar">
         <div class="breadcrumb">MON CARNET <span>/</span> <strong id="breadcrumb-current">MES RECETTES</strong></div>
-        <button class="topbar-add" data-go="add"><span>＋</span> Nouvelle recette</button>
+        <div class="topbar-actions">
+          <span class="sync-status" id="sync-status" role="status" aria-live="polite">Connexion au carnet partagé…</span>
+          <button class="button button-outline owner-login-button" id="owner-login-button" type="button">Connexion propriétaire</button>
+          <button class="button button-outline owner-login-button hidden" id="owner-logout-button" type="button">Déconnexion</button>
+          <button class="topbar-add hidden" data-go="add"><span>＋</span> Nouvelle recette</button>
+        </div>
       </header>
 
       <section class="view active" id="view-recipes">
@@ -104,7 +109,7 @@
             <div class="photo-upload">
               <div class="photo-preview" id="photo-preview"><span>📷</span><strong>Votre photo</strong><small>Une image rend la recette encore plus appétissante.</small></div>
               <label class="button button-outline upload-button">Choisir une photo<input id="recipe-photo" type="file" accept="image/*" hidden></label>
-              <small>JPG ou PNG · enregistrée sur cet appareil</small>
+              <small>JPG ou PNG · photo optimisée et partagée</small>
               <label class="field-label photo-url-field" for="photo-url">Ou coller une URL d’image<input id="photo-url" name="photoUrl" type="url" placeholder="https://exemple.fr/ma-photo.jpg"></label>
             </div>
             <button class="button button-primary button-wide" type="submit">Enregistrer la recette <span>↗</span></button>
@@ -157,6 +162,21 @@
       </footer>
     </main>
   </div>
+
+  <dialog class="owner-auth-dialog" id="owner-auth-dialog" aria-labelledby="owner-auth-title">
+    <button class="dialog-close" id="owner-auth-close" type="button" aria-label="Fermer">×</button>
+    <div class="owner-auth-content">
+      <p class="eyebrow"><span class="eyebrow-line"></span> ESPACE PROPRIÉTAIRE</p>
+      <h2 id="owner-auth-title">Connexion</h2>
+      <form id="owner-login-form">
+        <label class="field-label">Adresse e-mail<input name="email" type="email" required autocomplete="username"></label>
+        <label class="field-label">Mot de passe<input name="password" type="password" required autocomplete="current-password"></label>
+        <button class="button button-primary" type="submit">Se connecter</button>
+      </form>
+      <p class="owner-auth-note">Le compte propriétaire doit être créé et activé dans Firebase Authentication.</p>
+      <button class="button button-outline hidden" id="sync-local-button" type="button">Publier les recettes de cet appareil</button>
+    </div>
+  </dialog>
 
   <dialog class="recipe-dialog" id="recipe-dialog" aria-labelledby="dialog-title">
     <button class="dialog-close" id="dialog-close" aria-label="Fermer">×</button>

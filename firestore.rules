@@ -1,0 +1,61 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner() {
+      return request.auth != null
+        && request.auth.token.email == 'ben97442@gmail.com';
+    }
+
+    function validReview(reviewId) {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'anonymous'
+        && reviewId == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid', 'name', 'comment', 'rating', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 50
+        && request.resource.data.comment is string
+        && request.resource.data.comment.size() > 0
+        && request.resource.data.comment.size() <= 500
+        && request.resource.data.rating is int
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5
+        && request.resource.data.createdAt == request.time;
+    }
+
+    function validReviewAggregate(recipeId, reviewId) {
+      let before = get(/databases/$(database)/documents/recipes/$(recipeId));
+      let after = getAfter(/databases/$(database)/documents/recipes/$(recipeId));
+      let review = getAfter(/databases/$(database)/documents/recipes/$(recipeId)/reviews/$(reviewId));
+      return before.data.ratingCount is int
+        && before.data.ratingTotal is int
+        && after.data.ratingCount == before.data.ratingCount + 1
+        && after.data.ratingTotal == before.data.ratingTotal + review.data.rating
+        && review.data.uid == request.auth.uid;
+    }
+
+    match /recipes/{recipeId} {
+      allow read: if true;
+      allow create, delete: if isOwner();
+      allow update: if isOwner()
+        || (
+          request.auth != null
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ratingCount', 'ratingTotal'])
+          && request.resource.data.ratingCount == resource.data.ratingCount + 1
+          && request.resource.data.ratingTotal > resource.data.ratingTotal
+          && request.resource.data.ratingTotal <= resource.data.ratingTotal + 5
+          && existsAfter(/databases/$(database)/documents/recipes/$(recipeId)/reviews/$(request.auth.uid))
+          && getAfter(/databases/$(database)/documents/recipes/$(recipeId)/reviews/$(request.auth.uid)).data.uid == request.auth.uid
+          && getAfter(/databases/$(database)/documents/recipes/$(recipeId)/reviews/$(request.auth.uid)).data.rating == request.resource.data.ratingTotal - resource.data.ratingTotal
+        );
+
+      match /reviews/{reviewId} {
+        allow read: if true;
+        allow create: if isOwner()
+          || (validReview(reviewId) && validReviewAggregate(recipeId, reviewId));
+        allow update, delete: if isOwner();
+      }
+    }
+  }
+}
