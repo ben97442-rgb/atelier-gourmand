@@ -44,6 +44,7 @@ let recipes = loadJson(STORAGE_KEY, null);
 let shoppingItems = loadJson(SHOPPING_KEY, []);
 let selectedCategory = "Toutes";
 let selectedPhoto = "";
+let selectedImportPhoto = "";
 let toastTimer;
 
 if (!Array.isArray(recipes)) {
@@ -83,6 +84,65 @@ function saveShopping() {
     showToast("Impossible d’enregistrer la liste de courses.");
     throw error;
   }
+}
+
+function getPhotoSource(photo) {
+  if (typeof photo !== "string") return "";
+  if (/^data:image\/(?:jpeg|png|webp);base64,/i.test(photo)) return photo;
+  return safeUrl(photo);
+}
+
+function resizePhotoFile(file) {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith("image/")) {
+      reject(new Error("Le fichier sélectionné n’est pas une image."));
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Cette photo n’a pas pu être lue."));
+    reader.onload = () => {
+      const image = new Image();
+      image.onerror = () => reject(new Error("Cette photo ne peut pas être affichée."));
+      image.onload = () => {
+        try {
+          const maxSide = 1200;
+          const scale = Math.min(1, maxSide / Math.max(image.width, image.height));
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.round(image.width * scale);
+          canvas.height = Math.round(image.height * scale);
+          const context = canvas.getContext("2d");
+          if (!context) throw new Error("Impossible de redimensionner cette photo.");
+          context.drawImage(image, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL("image/jpeg", 0.78));
+        } catch (error) {
+          reject(error);
+        }
+      };
+      image.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function resetPhotoPreview(preview) {
+  const placeholders = {
+    "photo-preview": "<span>📷</span><strong>Votre photo</strong><small>Une image rend la recette encore plus appétissante.</small>",
+    "import-photo-preview": "<span>📷</span><strong>Photo de la recette</strong><small>Facultatif · URL ou fichier image</small>"
+  };
+  preview.dataset.previewSource = "";
+  preview.innerHTML = placeholders[preview.id];
+}
+
+function setPhotoPreview(preview, source, onError) {
+  preview.dataset.previewSource = source;
+  preview.innerHTML = `<img src="${escapeHtml(source)}" alt="Aperçu de la photo choisie">`;
+  preview.querySelector("img").addEventListener("error", () => {
+    if (preview.dataset.previewSource !== source) return;
+    resetPhotoPreview(preview);
+    if (onError) onError();
+    showToast("La photo n’a pas pu être chargée. Vérifiez le fichier ou l’URL.");
+  }, { once: true });
 }
 
 function escapeHtml(value = "") {
@@ -193,9 +253,21 @@ function goTo(view) {
 }
 
 function recipeCover(recipe, large = false) {
-  if (recipe.photo) return `<img src="${recipe.photo}" alt="">`;
+  const photoSource = getPhotoSource(recipe.photo);
+  if (photoSource) return `<img class="recipe-photo-image" src="${escapeHtml(photoSource)}" alt="${escapeHtml(recipe.title)}" loading="lazy">`;
   const emoji = recipe.emoji || "🍽️";
   return `<span class="cover-emoji${large ? " large" : ""}" aria-hidden="true">${escapeHtml(emoji)}</span>`;
+}
+
+function attachRecipePhotoFallback(image, recipe, notify = true) {
+  image.addEventListener("error", () => {
+    const fallback = document.createElement("span");
+    fallback.className = "cover-emoji";
+    fallback.textContent = recipe.emoji || "🍽️";
+    fallback.setAttribute("aria-hidden", "true");
+    image.replaceWith(fallback);
+    if (notify) showToast("La photo de cette recette n’a pas pu être chargée.");
+  }, { once: true });
 }
 
 function renderRecipes() {
@@ -211,7 +283,7 @@ function renderRecipes() {
   grid.innerHTML = visible.map((recipe) => `
     <article class="recipe-card">
       <button class="card-open" data-recipe-id="${escapeHtml(recipe.id)}" aria-label="Ouvrir ${escapeHtml(recipe.title)}">
-        <div class="recipe-cover ${recipe.photo ? "" : `cover-${escapeHtml((recipe.category || "Plats").toLocaleLowerCase("fr"))}`}">
+        <div class="recipe-cover ${getPhotoSource(recipe.photo) ? "" : `cover-${escapeHtml((recipe.category || "Plats").toLocaleLowerCase("fr"))}`}">
           ${recipeCover(recipe)}
           <span class="cover-tag">${escapeHtml(recipe.category || "Recette")}</span>
         </div>
@@ -228,6 +300,11 @@ function renderRecipes() {
     </article>
   `).join("");
   grid.querySelectorAll("[data-recipe-id]").forEach((button) => button.addEventListener("click", () => openRecipe(button.dataset.recipeId)));
+  grid.querySelectorAll(".recipe-photo-image").forEach((image) => {
+    const recipeId = image.closest("[data-recipe-id]").dataset.recipeId;
+    const recipe = recipes.find((item) => item.id === recipeId);
+    if (recipe) attachRecipePhotoFallback(image, recipe, false);
+  });
   document.getElementById("recipe-empty").classList.toggle("hidden", visible.length !== 0);
   grid.classList.toggle("hidden", visible.length === 0);
 }
@@ -241,7 +318,15 @@ function openRecipe(id) {
   const baseServings = getBaseServings(recipe);
   const selectedServings = getSelectedServings(recipe);
   document.getElementById("recipe-detail").innerHTML = `
-    <div class="detail-cover ${recipe.photo ? "" : `cover-${escapeHtml((recipe.category || "Plats").toLocaleLowerCase("fr"))}`}">${recipeCover(recipe, true)}</div>
+    <div class="detail-cover ${getPhotoSource(recipe.photo) ? "" : `cover-${escapeHtml((recipe.category || "Plats").toLocaleLowerCase("fr"))}`}">${recipeCover(recipe, true)}</div>
+    <div class="detail-photo-actions">
+      <button class="button button-outline" id="change-recipe-photo" type="button">Ajouter ou changer la photo</button>
+      <input id="existing-recipe-photo-file" type="file" accept="image/*" hidden>
+      <div class="detail-photo-url">
+        <input id="existing-recipe-photo-url" type="url" value="${escapeHtml(getPhotoSource(recipe.photo).startsWith("data:image/") ? "" : getPhotoSource(recipe.photo))}" placeholder="https://exemple.fr/ma-photo.jpg" aria-label="URL de la photo">
+        <button class="button button-outline" id="save-recipe-photo-url" type="button">Utiliser l’URL</button>
+      </div>
+    </div>
     <div class="detail-content">
       <p class="eyebrow"><span class="eyebrow-line"></span> ${escapeHtml(recipe.category || "RECETTE").toLocaleUpperCase("fr")}</p>
       <h2 id="dialog-title">${escapeHtml(recipe.title)}</h2>
@@ -257,6 +342,29 @@ function openRecipe(id) {
       ${sourceUrl ? `<p><a class="source-link" href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener noreferrer">Voir la publication d’origine ↗</a></p>` : ""}
       <div class="detail-actions"><button class="button button-primary" id="add-recipe-to-list">＋ Ajouter les ingrédients aux courses</button><button class="button button-outline" id="delete-recipe">Supprimer la recette</button></div>
     </div>`;
+  const detailPhoto = document.querySelector("#recipe-detail .recipe-photo-image");
+  if (detailPhoto) attachRecipePhotoFallback(detailPhoto, recipe);
+  document.getElementById("change-recipe-photo").addEventListener("click", () => document.getElementById("existing-recipe-photo-file").click());
+  document.getElementById("existing-recipe-photo-file").addEventListener("change", async (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+    try {
+      updateRecipePhoto(recipe, await resizePhotoFile(file));
+    } catch (error) {
+      showToast(error.message || "Cette photo n’a pas pu être traitée.");
+    } finally {
+      event.target.value = "";
+    }
+  });
+  document.getElementById("save-recipe-photo-url").addEventListener("click", () => {
+    const photoUrl = document.getElementById("existing-recipe-photo-url").value.trim();
+    const source = safeUrl(photoUrl);
+    if (!source) {
+      showToast("Collez une URL d’image valide en http ou https.");
+      return;
+    }
+    updateRecipePhoto(recipe, source);
+  });
   const servingsInput = document.getElementById("recipe-servings");
   servingsInput.addEventListener("input", () => {
     const servings = Number(servingsInput.value);
@@ -285,6 +393,36 @@ function openRecipe(id) {
     showToast("Recette supprimée.");
   });
   document.getElementById("recipe-dialog").showModal();
+}
+
+function updateRecipePhoto(recipe, photo) {
+  const source = getPhotoSource(photo);
+  if (!source) {
+    showToast("Choisissez une image ou collez une URL valide en http ou https.");
+    return false;
+  }
+
+  const previousPhoto = recipe.photo;
+  recipe.photo = source;
+  try {
+    saveRecipes();
+  } catch {
+    recipe.photo = previousPhoto;
+    return false;
+  }
+
+  renderRecipes();
+  const detailCover = document.querySelector("#recipe-detail .detail-cover");
+  if (detailCover) {
+    detailCover.className = `detail-cover ${getPhotoSource(recipe.photo) ? "" : `cover-${escapeHtml((recipe.category || "Plats").toLocaleLowerCase("fr"))}`}`;
+    detailCover.innerHTML = recipeCover(recipe, true);
+    const image = detailCover.querySelector(".recipe-photo-image");
+    if (image) attachRecipePhotoFallback(image, recipe);
+  }
+  const photoUrlInput = document.getElementById("existing-recipe-photo-url");
+  if (photoUrlInput) photoUrlInput.value = source.startsWith("data:image/") ? "" : source;
+  showToast("Photo de la recette mise à jour.");
+  return true;
 }
 
 function updateRecipePortions(recipe, targetServings) {
@@ -421,39 +559,93 @@ document.querySelectorAll(".filter-chip").forEach((button) => button.addEventLis
   renderRecipes();
 }));
 
-document.getElementById("recipe-photo").addEventListener("change", (event) => {
+document.getElementById("recipe-photo").addEventListener("change", async (event) => {
   const file = event.target.files[0];
   if (!file) return;
-  if (!file.type.startsWith("image/")) {
-    showToast("Choisissez un fichier image.");
+  try {
+    selectedPhoto = await resizePhotoFile(file);
+    const photoUrlInput = document.getElementById("photo-url");
+    photoUrlInput.value = "";
+    setPhotoPreview(document.getElementById("photo-preview"), selectedPhoto, () => { selectedPhoto = ""; });
+  } catch (error) {
+    showToast(error.message || "Cette photo n’a pas pu être traitée.");
+  } finally {
     event.target.value = "";
+  }
+});
+
+document.getElementById("photo-url").addEventListener("input", (event) => {
+  selectedPhoto = "";
+  if (!event.currentTarget.value.trim()) resetPhotoPreview(document.getElementById("photo-preview"));
+});
+document.getElementById("photo-url").addEventListener("change", (event) => {
+  const input = event.currentTarget;
+  const value = input.value.trim();
+  if (!value) {
+    resetPhotoPreview(document.getElementById("photo-preview"));
     return;
   }
-  const reader = new FileReader();
-  reader.onerror = () => showToast("Cette photo n’a pas pu être lue.");
-  reader.onload = () => {
-    const image = new Image();
-    image.onerror = () => showToast("Cette photo ne peut pas être affichée.");
-    image.onload = () => {
-      const maxSide = 1200;
-      const scale = Math.min(1, maxSide / Math.max(image.width, image.height));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.round(image.width * scale);
-      canvas.height = Math.round(image.height * scale);
-      canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
-      selectedPhoto = canvas.toDataURL("image/jpeg", 0.78);
-      document.getElementById("photo-preview").innerHTML = `<img src="${selectedPhoto}" alt="Aperçu de la photo choisie">`;
-    };
-    image.src = reader.result;
-  };
-  reader.readAsDataURL(file);
+  const source = safeUrl(value);
+  if (!source) {
+    showToast("Collez une URL d’image valide en http ou https.");
+    return;
+  }
+  selectedPhoto = "";
+  setPhotoPreview(document.getElementById("photo-preview"), source, () => {
+    if (input.value.trim() === value) input.value = "";
+    selectedPhoto = "";
+  });
+});
+
+document.getElementById("import-recipe-photo").addEventListener("change", async (event) => {
+  const file = event.target.files[0];
+  if (!file) return;
+  try {
+    selectedImportPhoto = await resizePhotoFile(file);
+    const photoUrlInput = document.querySelector('#import-form [name="photoUrl"]');
+    photoUrlInput.value = "";
+    setPhotoPreview(document.getElementById("import-photo-preview"), selectedImportPhoto, () => { selectedImportPhoto = ""; });
+  } catch (error) {
+    showToast(error.message || "Cette photo n’a pas pu être traitée.");
+  } finally {
+    event.target.value = "";
+  }
+});
+
+document.querySelector('#import-form [name="photoUrl"]').addEventListener("input", (event) => {
+  selectedImportPhoto = "";
+  if (!event.currentTarget.value.trim()) resetPhotoPreview(document.getElementById("import-photo-preview"));
+});
+document.querySelector('#import-form [name="photoUrl"]').addEventListener("change", (event) => {
+  const input = event.currentTarget;
+  const value = input.value.trim();
+  if (!value) {
+    resetPhotoPreview(document.getElementById("import-photo-preview"));
+    return;
+  }
+  const source = safeUrl(value);
+  if (!source) {
+    showToast("Collez une URL d’image valide en http ou https.");
+    return;
+  }
+  selectedImportPhoto = "";
+  setPhotoPreview(document.getElementById("import-photo-preview"), source, () => {
+    if (input.value.trim() === value) input.value = "";
+    selectedImportPhoto = "";
+  });
 });
 
 document.getElementById("recipe-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const data = Object.fromEntries(new FormData(event.currentTarget).entries());
   if (!hasValidVideoUrl(data)) return;
-  const recipe = makeRecipe(data, { photo: selectedPhoto });
+  const photoUrl = data.photoUrl.trim();
+  const photo = photoUrl ? safeUrl(photoUrl) : selectedPhoto;
+  if (photoUrl && !photo) {
+    showToast("Collez une URL d’image valide en http ou https.");
+    return;
+  }
+  const recipe = makeRecipe(data, { photo });
   recipes.unshift(recipe);
   try {
     saveRecipes();
@@ -463,7 +655,7 @@ document.getElementById("recipe-form").addEventListener("submit", (event) => {
   }
   event.currentTarget.reset();
   selectedPhoto = "";
-  document.getElementById("photo-preview").innerHTML = "<span>📷</span><strong>Votre photo</strong><small>Une image rend la recette encore plus appétissante.</small>";
+  resetPhotoPreview(document.getElementById("photo-preview"));
   goTo("recipes");
   showToast("Votre recette a rejoint le carnet !");
 });
@@ -476,7 +668,13 @@ document.getElementById("import-form").addEventListener("submit", (event) => {
     showToast("Le lien doit commencer par http:// ou https://.");
     return;
   }
-  const recipe = makeRecipe(data, { sourceUrl: safeUrl(data.sourceUrl) });
+  const photoUrl = data.photoUrl.trim();
+  const photo = photoUrl ? safeUrl(photoUrl) : selectedImportPhoto;
+  if (photoUrl && !photo) {
+    showToast("Collez une URL d’image valide en http ou https.");
+    return;
+  }
+  const recipe = makeRecipe(data, { sourceUrl: safeUrl(data.sourceUrl), photo });
   recipes.unshift(recipe);
   try {
     saveRecipes();
@@ -485,6 +683,8 @@ document.getElementById("import-form").addEventListener("submit", (event) => {
     return;
   }
   event.currentTarget.reset();
+  selectedImportPhoto = "";
+  resetPhotoPreview(document.getElementById("import-photo-preview"));
   goTo("recipes");
   showToast("Recette importée dans votre carnet !");
 });

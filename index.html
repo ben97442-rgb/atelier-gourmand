@@ -103,6 +103,7 @@
               <div class="photo-preview" id="photo-preview"><span>📷</span><strong>Votre photo</strong><small>Une image rend la recette encore plus appétissante.</small></div>
               <label class="button button-outline upload-button">Choisir une photo<input id="recipe-photo" type="file" accept="image/*" hidden></label>
               <small>JPG ou PNG · enregistrée sur cet appareil</small>
+              <label class="field-label photo-url-field" for="photo-url">Ou coller une URL d’image<input id="photo-url" name="photoUrl" type="url" placeholder="https://exemple.fr/ma-photo.jpg"></label>
             </div>
             <button class="button button-primary button-wide" type="submit">Enregistrer la recette <span>↗</span></button>
           </aside>
@@ -117,6 +118,11 @@
             <label class="field-label">Nom de la recette<input name="title" required maxlength="90" placeholder="Ex. Les cookies de @moncomptepréféré"></label>
             <label class="field-label">Lien de la publication <span class="optional">facultatif</span><input name="sourceUrl" type="url" placeholder="https://…"></label>
             <label class="field-label">Lien vidéo YouTube ou TikTok <span class="optional">facultatif</span><input name="videoUrl" type="url" placeholder="https://youtu.be/… ou https://www.tiktok.com/@…/video/…"></label>
+            <div class="import-photo">
+              <div class="photo-preview import-photo-preview" id="import-photo-preview"><span>📷</span><strong>Photo de la recette</strong><small>Facultatif · URL ou fichier image</small></div>
+              <label class="button button-outline upload-button">Choisir une photo<input id="import-recipe-photo" type="file" accept="image/*" hidden></label>
+              <label class="field-label">Ou coller une URL d’image<input name="photoUrl" type="url" placeholder="https://exemple.fr/ma-photo.jpg"></label>
+            </div>
             <label class="field-label">Ingrédients <span class="field-hint">Collez ou saisissez un ingrédient par ligne</span><textarea name="ingredients" rows="6" required placeholder="250 g de farine&#10;2 œufs&#10;…"></textarea></label>
             <label class="field-label">Notes ou étapes <span class="optional">facultatif</span><textarea name="instructions" rows="4" placeholder="Ajoutez les étapes ou vos propres notes…"></textarea></label>
             <div class="form-row import-meta">
