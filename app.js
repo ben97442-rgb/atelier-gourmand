@@ -18,19 +18,11 @@ import {
   setDoc,
   updateDoc
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
-import {
-  deleteObject,
-  getDownloadURL,
-  getStorage,
-  ref,
-  uploadBytes
-} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-storage.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyCs3zkZTbX0qaAYjgIJAaQz3hXa1ANh_HQ",
   authDomain: "atelier-gourmand-4f689.firebaseapp.com",
   projectId: "atelier-gourmand-4f689",
-  storageBucket: "atelier-gourmand-4f689.firebasestorage.app",
   messagingSenderId: "891024504391",
   appId: "1:891024504391:web:0d467c808f42ecf42fa362"
 };
@@ -38,7 +30,6 @@ const OWNER_EMAIL = "ben97442@gmail.com";
 const firebaseApp = initializeApp(firebaseConfig);
 const auth = getAuth(firebaseApp);
 const db = getFirestore(firebaseApp);
-const storage = getStorage(firebaseApp);
 
 const STORAGE_KEY = "le-carnet-recettes-v1";
 const SHOPPING_KEY = "le-carnet-courses-v1";
@@ -190,19 +181,6 @@ function reviewStatsFromList(reviews = []) {
   };
 }
 
-async function uploadPhotoIfNeeded(recipe) {
-  const oldPath = recipe.photoStoragePath || "";
-  if (!String(recipe.photo || "").startsWith("data:image/")) {
-    return { oldPath, newPath: recipe.photoStoragePath || "" };
-  }
-  const blob = await (await fetch(recipe.photo)).blob();
-  const path = `recipe-photos/${recipe.id}/${crypto.randomUUID()}.jpg`;
-  await uploadBytes(ref(storage, path), blob, { contentType: "image/jpeg" });
-  recipe.photo = await getDownloadURL(ref(storage, path));
-  recipe.photoStoragePath = path;
-  return { oldPath, newPath: path };
-}
-
 function cloudRecipeData(recipe) {
   const aggregate = reviewStatsFromList(recipe.reviews || []);
   return {
@@ -219,7 +197,6 @@ function cloudRecipeData(recipe) {
     videoUrlDisabled: Boolean(recipe.videoUrlDisabled),
     sourceUrl: recipe.sourceUrl || "",
     photo: recipe.photo || "",
-    photoStoragePath: recipe.photoStoragePath || "",
     emoji: recipe.emoji || "🍽️",
     createdAt: recipe.createdAt || new Date().toISOString(),
     ratingCount: Number.isFinite(Number(recipe.ratingCount)) ? Number(recipe.ratingCount) : aggregate.ratingCount,
@@ -227,37 +204,44 @@ function cloudRecipeData(recipe) {
   };
 }
 
-async function syncCloudRecipe(recipe, previousStoragePath = "") {
+function firestoreDocumentSize(data) {
+  return new TextEncoder().encode(JSON.stringify(data)).length;
+}
+
+function publicationErrorMessage(error) {
+  const message = String(error?.message || "");
+  const code = String(error?.code || "");
+  if (/firestore-document-too-large/i.test(message)) {
+    return "Publication impossible : la photo ou la recette dépasse la taille maximale Firestore. Choisissez une photo plus légère.";
+  }
+  if (code === "permission-denied") {
+    return "Publication refusée par Firebase. Vérifiez votre connexion propriétaire et les règles Firestore.";
+  }
+  if (code === "unavailable" || code === "network-request-failed") {
+    return "Publication impossible : connexion à Firebase indisponible. Réessayez lorsque le réseau sera rétabli.";
+  }
+  if (code === "resource-exhausted" || /maximum.*size|too large/i.test(message)) {
+    return "Publication impossible : le document Firestore est trop volumineux. Réduisez la taille de la photo.";
+  }
+  return "Publication Firestore échouée. Vérifiez votre connexion et les règles d’accès, puis réessayez.";
+}
+
+async function syncCloudRecipe(recipe) {
   if (!isOwner) throw new Error("Connectez-vous avec le compte propriétaire pour publier les recettes.");
   setSyncStatus("Synchronisation en cours…");
-  const previousPhoto = recipe.photo;
-  const previousPath = recipe.photoStoragePath || "";
-  let uploadedPath = "";
+  recipe.createdAt = recipe.createdAt || new Date().toISOString();
   try {
-    const photoPaths = await uploadPhotoIfNeeded(recipe);
-    if (!photoPaths.oldPath && previousStoragePath) photoPaths.oldPath = previousStoragePath;
-    if (photoPaths.newPath !== photoPaths.oldPath) uploadedPath = photoPaths.newPath;
-    recipe.createdAt = recipe.createdAt || new Date().toISOString();
-    await setDoc(doc(db, "recipes", recipe.id), cloudRecipeData(recipe), { merge: true });
+    if (typeof recipe.photo === "string" && recipe.photo.startsWith("data:image/")) {
+      recipe.photo = await resizePhotoDataUrl(recipe.photo, true);
+    }
+    const data = cloudRecipeData(recipe);
+    if (firestoreDocumentSize(data) > 900 * 1024) throw new Error("firestore-document-too-large");
+    await setDoc(doc(db, "recipes", recipe.id), data, { merge: true });
     setSyncStatus("Synchronisé en direct");
-    if (photoPaths.oldPath && photoPaths.oldPath !== photoPaths.newPath) {
-      try {
-        await deleteObject(ref(storage, photoPaths.oldPath));
-      } catch (error) {
-        setSyncStatus("Synchronisé; nettoyage photo à vérifier", true);
-        console.error("La recette est publiée, mais l’ancienne photo n’a pas pu être supprimée.", error);
-      }
-    }
   } catch (error) {
-    recipe.photo = previousPhoto;
-    recipe.photoStoragePath = previousPath;
-    if (uploadedPath) {
-      try {
-        await deleteObject(ref(storage, uploadedPath));
-      } catch (cleanupError) {
-        console.error("Impossible de supprimer la photo téléversée après l’échec de la publication.", cleanupError);
-      }
-    }
+    setSyncStatus(/firestore-document-too-large/i.test(String(error.message))
+      ? "Échec de publication : recette trop volumineuse"
+      : "Échec de publication", true);
     throw error;
   }
 }
@@ -265,10 +249,12 @@ async function syncCloudRecipe(recipe, previousStoragePath = "") {
 async function persistNewRecipe(recipe) {
   let cloudSyncFailed = false;
   let localCacheFailed = false;
+  let cloudSyncError = null;
   try {
     await syncCloudRecipe(recipe);
   } catch (error) {
     cloudSyncFailed = true;
+    cloudSyncError = error;
     console.error("La recette n’a pas pu être publiée dans Firestore.", error);
   }
   try {
@@ -277,7 +263,7 @@ async function persistNewRecipe(recipe) {
     localCacheFailed = true;
     console.error("La recette n’a pas pu être mise en cache sur cet appareil.", error);
   }
-  return { cloudSyncFailed, localCacheFailed };
+  return { cloudSyncFailed, localCacheFailed, cloudSyncError };
 }
 
 async function publishLocalRecipes() {
@@ -308,7 +294,7 @@ async function publishLocalRecipes() {
     showToast("Les recettes de cet appareil sont publiées dans le carnet partagé.");
   } catch (error) {
     console.error("Impossible de publier les recettes locales dans Firestore.", error);
-    showToast("La synchronisation a échoué. Vérifiez la connexion et les règles Firestore/Storage.");
+    showToast(publicationErrorMessage(error));
   } finally {
     button.disabled = false;
   }
@@ -426,26 +412,37 @@ function resizePhotoFile(file) {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("Cette photo n’a pas pu être lue."));
     reader.onload = () => {
-      const image = new Image();
-      image.onerror = () => reject(new Error("Cette photo ne peut pas être affichée."));
-      image.onload = () => {
-        try {
-          const maxSide = 1200;
-          const scale = Math.min(1, maxSide / Math.max(image.width, image.height));
-          const canvas = document.createElement("canvas");
-          canvas.width = Math.round(image.width * scale);
-          canvas.height = Math.round(image.height * scale);
-          const context = canvas.getContext("2d");
-          if (!context) throw new Error("Impossible de redimensionner cette photo.");
-          context.drawImage(image, 0, 0, canvas.width, canvas.height);
-          resolve(canvas.toDataURL("image/jpeg", 0.78));
-        } catch (error) {
-          reject(error);
-        }
-      };
-      image.src = reader.result;
+      resizePhotoDataUrl(String(reader.result), false).then(resolve, reject);
     };
     reader.readAsDataURL(file);
+  });
+}
+
+function resizePhotoDataUrl(source, onlyIfOversized) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onerror = () => reject(new Error("Cette photo ne peut pas être affichée."));
+    image.onload = () => {
+      try {
+        const maxSide = 800;
+        const longestSide = Math.max(image.width, image.height);
+        if (onlyIfOversized && longestSide <= maxSide) {
+          resolve(source);
+          return;
+        }
+        const scale = Math.min(1, maxSide / longestSide);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(image.width * scale);
+        canvas.height = Math.round(image.height * scale);
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("Impossible de redimensionner cette photo.");
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", 0.75));
+      } catch (error) {
+        reject(error);
+      }
+    };
+    image.src = source;
   });
 }
 
@@ -783,13 +780,6 @@ async function deleteCloudRecipe(recipe) {
   const reviewSnapshot = await getDocs(collection(db, "recipes", recipe.id, "reviews"));
   for (const reviewDoc of reviewSnapshot.docs) await deleteDoc(reviewDoc.ref);
   await deleteDoc(doc(db, "recipes", recipe.id));
-  if (recipe.photoStoragePath) {
-    try {
-      await deleteObject(ref(storage, recipe.photoStoragePath));
-    } catch (error) {
-      console.error("La recette a été supprimée, mais sa photo Cloud Storage n’a pas pu être supprimée.", error);
-    }
-  }
 }
 
 function openRecipe(id) {
@@ -892,7 +882,7 @@ function openRecipe(id) {
         await syncCloudRecipe(recipe);
       } catch (error) {
         console.error("Impossible de synchroniser les variantes.", error);
-        showToast("Les variantes sont gardées sur cet appareil, mais n’ont pas pu être partagées.");
+        showToast(`Variantes non partagées. ${publicationErrorMessage(error)}`);
         return;
       }
       showToast("Variantes et astuces partagées.");
@@ -1092,11 +1082,11 @@ async function saveEditedRecipe(event) {
     return;
   }
 
-  let cloudSyncFailed = false;
+  let cloudSyncError = null;
   try {
     await syncCloudRecipe(recipe);
   } catch (error) {
-    cloudSyncFailed = true;
+    cloudSyncError = error;
     console.error("La recette a été enregistrée localement, mais sa synchronisation a échoué.", error);
   }
   event.currentTarget.reset();
@@ -1104,8 +1094,8 @@ async function saveEditedRecipe(event) {
   renderRecipes();
   renderShopping();
   openRecipe(recipe.id);
-  showToast(cloudSyncFailed
-    ? "Modification enregistrée sur cet appareil, mais non partagée. Vérifiez la connexion."
+  showToast(cloudSyncError
+    ? `Modification enregistrée sur cet appareil, mais non partagée. ${publicationErrorMessage(cloudSyncError)}`
     : "La recette modifiée est maintenant partagée.");
 }
 
@@ -1116,9 +1106,7 @@ async function updateRecipePhoto(recipe, photo) {
     return false;
   }
 
-  const previousStoragePath = recipe.photoStoragePath || "";
   recipe.photo = source;
-  if (!source.startsWith("data:image/")) recipe.photoStoragePath = "";
 
   renderRecipes();
   const detailCover = document.querySelector("#recipe-detail .detail-cover");
@@ -1130,24 +1118,24 @@ async function updateRecipePhoto(recipe, photo) {
   }
   const photoUrlInput = document.getElementById("existing-recipe-photo-url");
   if (photoUrlInput) photoUrlInput.value = source.startsWith("data:image/") ? "" : source;
-  let cloudSyncFailed = false;
+  let cloudSyncError = null;
   try {
-    await syncCloudRecipe(recipe, previousStoragePath);
+    await syncCloudRecipe(recipe);
   } catch (error) {
-    cloudSyncFailed = true;
+    cloudSyncError = error;
     console.error("Impossible de synchroniser la photo de la recette.", error);
   }
   try {
     saveRecipes();
   } catch (error) {
     console.error("Impossible d’enregistrer localement la photo de la recette.", error);
-    showToast(cloudSyncFailed
+    showToast(cloudSyncError
       ? "La photo n’a pas pu être sauvegardée ni partagée."
       : "Photo partagée, mais impossible de la mettre en cache sur cet appareil.");
     return false;
   }
-  showToast(cloudSyncFailed
-    ? "Photo gardée sur cet appareil, mais non partagée. Vérifiez la connexion."
+  showToast(cloudSyncError
+    ? `Photo gardée sur cet appareil, mais non partagée. ${publicationErrorMessage(cloudSyncError)}`
     : "Photo partagée avec les visiteurs.");
   return true;
 }
@@ -1385,13 +1373,13 @@ document.getElementById("recipe-form").addEventListener("submit", async (event) 
   }
   const recipe = makeRecipe(data, { photo });
   recipes.unshift(recipe);
-  const { cloudSyncFailed, localCacheFailed } = await persistNewRecipe(recipe);
+  const { cloudSyncFailed, localCacheFailed, cloudSyncError } = await persistNewRecipe(recipe);
   event.currentTarget.reset();
   selectedPhoto = "";
   resetPhotoPreview(document.getElementById("photo-preview"));
   goTo("recipes");
   showToast(cloudSyncFailed
-    ? "Recette non partagée. Vérifiez la connexion; la copie locale est conservée si possible."
+    ? `Recette non partagée; la copie locale est conservée si possible. ${publicationErrorMessage(cloudSyncError)}`
     : localCacheFailed
     ? "Recette partagée, mais non mise en cache sur cet appareil."
     : "Votre recette a rejoint le carnet partagé !");
@@ -1413,13 +1401,13 @@ document.getElementById("import-form").addEventListener("submit", async (event) 
   }
   const recipe = makeRecipe(data, { sourceUrl: safeUrl(data.sourceUrl), photo });
   recipes.unshift(recipe);
-  const { cloudSyncFailed, localCacheFailed } = await persistNewRecipe(recipe);
+  const { cloudSyncFailed, localCacheFailed, cloudSyncError } = await persistNewRecipe(recipe);
   event.currentTarget.reset();
   selectedImportPhoto = "";
   resetPhotoPreview(document.getElementById("import-photo-preview"));
   goTo("recipes");
   showToast(cloudSyncFailed
-    ? "Recette non partagée. Vérifiez la connexion; la copie locale est conservée si possible."
+    ? `Recette non partagée; la copie locale est conservée si possible. ${publicationErrorMessage(cloudSyncError)}`
     : localCacheFailed
     ? "Recette partagée, mais non mise en cache sur cet appareil."
     : "Recette importée dans le carnet partagé !");
