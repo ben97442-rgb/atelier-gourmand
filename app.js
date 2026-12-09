@@ -100,6 +100,44 @@ function safeUrl(value) {
   }
 }
 
+function getBaseServings(recipe) {
+  return Number(recipe.servings) || 4;
+}
+
+function getSelectedServings(recipe) {
+  return Number(recipe.adjustedServings) || getBaseServings(recipe);
+}
+
+function parseIngredientQuantity(value) {
+  const fractions = { "¼": 0.25, "½": 0.5, "¾": 0.75, "⅓": 1 / 3, "⅔": 2 / 3, "⅛": 0.125, "⅜": 0.375, "⅝": 0.625, "⅞": 0.875 };
+  const mixed = value.match(/^(\d+)\s+(.+)$/);
+  if (mixed) return Number(mixed[1]) + parseIngredientQuantity(mixed[2]);
+
+  const unicodeMixed = value.match(/^(\d+)([¼½¾⅓⅔⅛⅜⅝⅞])$/);
+  if (unicodeMixed) return Number(unicodeMixed[1]) + fractions[unicodeMixed[2]];
+  if (Object.prototype.hasOwnProperty.call(fractions, value)) return fractions[value];
+
+  const fraction = value.match(/^(\d+)\/(\d+)$/);
+  if (fraction) return Number(fraction[2]) ? Number(fraction[1]) / Number(fraction[2]) : NaN;
+  return Number(value.replace(",", "."));
+}
+
+function formatIngredientQuantity(value) {
+  const rounded = Number(value.toFixed(4));
+  return String(rounded).replace(".", ",");
+}
+
+function scaleIngredient(ingredient, baseServings, targetServings) {
+  const quantityPattern = /^(\s*)(\d+\s+(?:\d+\/\d+|[¼½¾⅓⅔⅛⅜⅝⅞])|\d+[¼½¾⅓⅔⅛⅜⅝⅞]|\d+\/\d+|\d+(?:[.,]\d+)?|[¼½¾⅓⅔⅛⅜⅝⅞])(?=\s|[a-zA-ZÀ-ÿµμ%°]|$)/u;
+  const match = String(ingredient).match(quantityPattern);
+  if (!match || !baseServings || !targetServings) return ingredient;
+
+  const quantity = parseIngredientQuantity(match[2]);
+  if (!Number.isFinite(quantity)) return ingredient;
+  const scaledQuantity = quantity * targetServings / baseServings;
+  return `${match[1]}${formatIngredientQuantity(scaledQuantity)}${ingredient.slice(match[0].length)}`;
+}
+
 function getVideoEmbed(value) {
   if (!value) return null;
 
@@ -182,7 +220,7 @@ function renderRecipes() {
           <p class="recipe-description">${escapeHtml(recipe.description || "Une recette à garder précieusement.")}</p>
           <div class="recipe-meta">
             <span>◷ ${Number(recipe.prepTime || 0) + Number(recipe.cookTime || 0)} min</span>
-            <span>♧ ${escapeHtml(recipe.servings || 4)} portions</span>
+            <span>♧ ${escapeHtml(getSelectedServings(recipe))} portions</span>
             <span>☷ ${(recipe.ingredients || []).length} ingrédients</span>
           </div>
         </div>
@@ -200,19 +238,43 @@ function openRecipe(id) {
   const sourceUrl = safeUrl(recipe.sourceUrl);
   const video = getVideoEmbed(recipe.videoUrl || recipe.sourceUrl);
   const instructions = (recipe.instructions || []).filter(Boolean);
+  const baseServings = getBaseServings(recipe);
+  const selectedServings = getSelectedServings(recipe);
   document.getElementById("recipe-detail").innerHTML = `
     <div class="detail-cover ${recipe.photo ? "" : `cover-${escapeHtml((recipe.category || "Plats").toLocaleLowerCase("fr"))}`}">${recipeCover(recipe, true)}</div>
     <div class="detail-content">
       <p class="eyebrow"><span class="eyebrow-line"></span> ${escapeHtml(recipe.category || "RECETTE").toLocaleUpperCase("fr")}</p>
       <h2 id="dialog-title">${escapeHtml(recipe.title)}</h2>
       <p>${escapeHtml(recipe.description || "")}</p>
-      <div class="detail-meta"><span>◷ ${Number(recipe.prepTime || 0)} min de préparation</span><span>♨ ${Number(recipe.cookTime || 0)} min de cuisson</span><span>♧ ${escapeHtml(recipe.servings || 4)} portions</span></div>
+      <div class="detail-meta">
+        <span>◷ ${Number(recipe.prepTime || 0)} min de préparation</span>
+        <span>♨ ${Number(recipe.cookTime || 0)} min de cuisson</span>
+        <div class="servings-control"><span>♧ Portions</span><button type="button" data-servings-step="-1" aria-label="Retirer une portion">−</button><input id="recipe-servings" type="number" min="1" max="100" step="1" value="${escapeHtml(selectedServings)}" aria-label="Nombre de portions"><button type="button" data-servings-step="1" aria-label="Ajouter une portion">+</button></div>
+      </div>
       ${video ? `<section class="recipe-video-section"><h3>Vidéo de la recette</h3><div class="video-player video-player-${video.platform}"><iframe src="${escapeHtml(video.src)}" title="Vidéo de ${escapeHtml(recipe.title)}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe></div></section>` : ""}
-      <h3>Ingrédients</h3><ul>${(recipe.ingredients || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>
+      <h3>Ingrédients</h3><ul id="recipe-ingredient-list">${(recipe.ingredients || []).map((item) => `<li>${escapeHtml(scaleIngredient(item, baseServings, selectedServings))}</li>`).join("")}</ul>
       ${instructions.length ? `<h3>Préparation</h3><ol>${instructions.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol>` : ""}
       ${sourceUrl ? `<p><a class="source-link" href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener noreferrer">Voir la publication d’origine ↗</a></p>` : ""}
       <div class="detail-actions"><button class="button button-primary" id="add-recipe-to-list">＋ Ajouter les ingrédients aux courses</button><button class="button button-outline" id="delete-recipe">Supprimer la recette</button></div>
     </div>`;
+  const servingsInput = document.getElementById("recipe-servings");
+  servingsInput.addEventListener("input", () => {
+    const servings = Number(servingsInput.value);
+    if (Number.isInteger(servings) && servings >= 1 && servings <= 100) {
+      updateRecipePortions(recipe, servings);
+    }
+  });
+  servingsInput.addEventListener("change", () => {
+    const servings = Number(servingsInput.value);
+    if (!Number.isInteger(servings) || servings < 1 || servings > 100) {
+      servingsInput.value = getSelectedServings(recipe);
+    }
+  });
+  document.querySelectorAll("[data-servings-step]").forEach((button) => button.addEventListener("click", () => {
+    const nextServings = Math.max(1, Math.min(100, Number(servingsInput.value || selectedServings) + Number(button.dataset.servingsStep)));
+    servingsInput.value = nextServings;
+    updateRecipePortions(recipe, nextServings);
+  }));
   document.getElementById("add-recipe-to-list").addEventListener("click", () => addRecipeIngredients(recipe));
   document.getElementById("delete-recipe").addEventListener("click", () => {
     if (!window.confirm(`Supprimer « ${recipe.title} » de votre carnet ?`)) return;
@@ -225,15 +287,74 @@ function openRecipe(id) {
   document.getElementById("recipe-dialog").showModal();
 }
 
+function updateRecipePortions(recipe, targetServings) {
+  if (getSelectedServings(recipe) === targetServings) return;
+  const previousServings = recipe.adjustedServings;
+  recipe.adjustedServings = targetServings;
+  try {
+    saveRecipes();
+  } catch {
+    recipe.adjustedServings = previousServings;
+    document.getElementById("recipe-servings").value = getSelectedServings(recipe);
+    return;
+  }
+
+  const baseServings = getBaseServings(recipe);
+  document.getElementById("recipe-ingredient-list").innerHTML = (recipe.ingredients || [])
+    .map((item) => `<li>${escapeHtml(scaleIngredient(item, baseServings, targetServings))}</li>`).join("");
+
+  const previousShoppingItems = shoppingItems;
+  shoppingItems = shoppingItems.map((item) => {
+    if (item.recipeId !== recipe.id) return item;
+    const ingredient = recipe.ingredients[item.ingredientIndex];
+    return ingredient ? { ...item, text: scaleIngredient(ingredient, baseServings, targetServings) } : item;
+  });
+  if (shoppingItems.some((item, index) => item !== previousShoppingItems[index])) {
+    try {
+      saveShopping();
+      renderShopping();
+    } catch {
+      shoppingItems = previousShoppingItems;
+    }
+  }
+  renderRecipes();
+}
+
 function addRecipeIngredients(recipe) {
-  const existing = new Set(shoppingItems.map((item) => item.text.trim().toLocaleLowerCase("fr")));
-  const newItems = (recipe.ingredients || [])
-    .filter((text) => !existing.has(text.trim().toLocaleLowerCase("fr")))
-    .map((text) => ({ id: crypto.randomUUID(), text, checked: false }));
-  shoppingItems = [...shoppingItems, ...newItems];
-  saveShopping();
+  const baseServings = getBaseServings(recipe);
+  const targetServings = getSelectedServings(recipe);
+  const previousShoppingItems = shoppingItems;
+  const updatedShoppingItems = shoppingItems.map((item) => ({ ...item }));
+  const recipeItems = new Map(updatedShoppingItems
+    .filter((item) => item.recipeId === recipe.id)
+    .map((item) => [item.ingredientIndex, item]));
+  const newItems = [];
+  (recipe.ingredients || []).forEach((ingredient, ingredientIndex) => {
+    const text = scaleIngredient(ingredient, baseServings, targetServings);
+    let item = recipeItems.get(ingredientIndex);
+    if (!item) {
+      item = updatedShoppingItems.find((entry) => !entry.recipeId
+        && entry.text.trim().toLocaleLowerCase("fr") === ingredient.trim().toLocaleLowerCase("fr"));
+      if (item) {
+        item.recipeId = recipe.id;
+        item.ingredientIndex = ingredientIndex;
+      }
+    }
+    if (item) {
+      item.text = text;
+    } else {
+      newItems.push({ id: crypto.randomUUID(), text, checked: false, recipeId: recipe.id, ingredientIndex });
+    }
+  });
+  shoppingItems = [...updatedShoppingItems, ...newItems];
+  try {
+    saveShopping();
+  } catch {
+    shoppingItems = previousShoppingItems;
+    return;
+  }
   renderShopping();
-  showToast(newItems.length ? `${newItems.length} ingrédient${newItems.length > 1 ? "s ajoutés" : " ajouté"} à la liste.` : "Ces ingrédients sont déjà dans votre liste.");
+  showToast(newItems.length ? `${newItems.length} ingrédient${newItems.length > 1 ? "s ajoutés" : " ajouté"} à la liste.` : "Les quantités de cette recette ont été mises à jour.");
 }
 
 function renderShopping() {
