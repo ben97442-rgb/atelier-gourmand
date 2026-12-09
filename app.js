@@ -150,9 +150,11 @@ function updateOwnerControls() {
   document.querySelectorAll('[data-view="add"], [data-view="import"], [data-go="add"]').forEach((button) => {
     button.classList.toggle("hidden", !isOwner);
   });
-  document.getElementById("owner-login-button").classList.toggle("hidden", isOwner);
   document.getElementById("owner-logout-button").classList.toggle("hidden", !isOwner);
   document.getElementById("owner-login-form").classList.toggle("hidden", isOwner);
+  document.querySelector(".owner-auth-note").textContent = isOwner
+    ? "Connecté au carnet partagé."
+    : "Connectez-vous pour gérer les recettes partagées.";
   document.getElementById("sync-local-button").classList.toggle(
     "hidden",
     !isOwner || !localImportPending || localRecipesForInitialSync.length === 0
@@ -296,7 +298,6 @@ async function publishLocalRecipes() {
     }
     localImportPending = false;
     updateOwnerControls();
-    if (document.getElementById("owner-auth-dialog").open) document.getElementById("owner-auth-dialog").close();
     showToast("Les recettes de cet appareil sont publiées dans le carnet partagé.");
   } catch (error) {
     console.error("Impossible de publier les recettes locales dans Firestore.", error);
@@ -335,10 +336,6 @@ function startRecipeSync() {
     cloudRecipeSnapshotReceived = true;
     setSyncStatus(cloudHasRecipes ? "Synchronisé en direct" : "Carnet partagé prêt");
     updateOwnerControls();
-    if (isOwner && localImportPending && localRecipesForInitialSync.length > 0) {
-      const authDialog = document.getElementById("owner-auth-dialog");
-      if (!authDialog.open) authDialog.showModal();
-    }
     renderRecipes();
     if (activeRecipeId && document.getElementById("recipe-dialog").open) {
       const activeRecipe = recipes.find((item) => item.id === activeRecipeId);
@@ -565,7 +562,8 @@ function showToast(message) {
 function goTo(view) {
   if (!views.includes(view)) return;
   if (["add", "import"].includes(view) && !isOwner) {
-    document.getElementById("owner-auth-dialog").showModal();
+    document.getElementById("owner-auth-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    document.querySelector("#owner-login-form [name='email']").focus();
     showToast("Connectez-vous comme propriétaire pour modifier le carnet.");
     return;
   }
@@ -1446,15 +1444,6 @@ document.getElementById("cancel-recipe-edit").addEventListener("click", () => {
   document.getElementById("recipe-dialog").setAttribute("aria-labelledby", "dialog-title");
 });
 document.getElementById("edit-recipe-form").addEventListener("submit", saveEditedRecipe);
-document.getElementById("owner-login-button").addEventListener("click", () => {
-  document.getElementById("owner-auth-dialog").showModal();
-});
-document.getElementById("owner-auth-close").addEventListener("click", () => {
-  document.getElementById("owner-auth-dialog").close();
-});
-document.getElementById("owner-auth-dialog").addEventListener("click", (event) => {
-  if (event.target === event.currentTarget) event.currentTarget.close();
-});
 document.getElementById("owner-login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const formData = new FormData(event.currentTarget);
@@ -1469,9 +1458,6 @@ document.getElementById("owner-login-form").addEventListener("submit", async (ev
     isOwner = isOwnerEmail(credential.user.email);
     updateOwnerControls();
     event.currentTarget.reset();
-    if (!localImportPending || localRecipesForInitialSync.length === 0) {
-      document.getElementById("owner-auth-dialog").close();
-    }
   } catch (error) {
     console.error("La connexion propriétaire a échoué.", error);
     showToast("Connexion impossible. Vérifiez le compte Firebase et son mot de passe.");
@@ -1496,10 +1482,6 @@ onAuthStateChanged(auth, (user) => {
   const wasOwner = isOwner;
   isOwner = isOwnerEmail(user?.email);
   updateOwnerControls();
-  if (isOwner && localImportPending && localRecipesForInitialSync.length > 0) {
-    const authDialog = document.getElementById("owner-auth-dialog");
-    if (!authDialog.open) authDialog.showModal();
-  }
   if (wasOwner !== isOwner && activeRecipeId) {
     const activeRecipe = recipes.find((item) => item.id === activeRecipeId);
     if (activeRecipe) refreshActiveRecipe(activeRecipe);

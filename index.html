@@ -29,6 +29,17 @@
         <button class="nav-link" data-view="shopping"><span class="nav-icon">▤</span>Liste de courses <span class="nav-count" id="shopping-count">0</span></button>
         <button class="nav-link" data-action="export" type="button" title="Télécharger une sauvegarde JSON"><span class="nav-icon">⇩</span>Exporter le carnet <span class="export-label">(JSON)</span></button>
       </nav>
+      <section class="owner-auth-panel" id="owner-auth-panel" aria-labelledby="owner-auth-title">
+        <h2 id="owner-auth-title">Espace propriétaire</h2>
+        <form id="owner-login-form">
+          <label class="field-label">Adresse e-mail<input name="email" type="email" required autocomplete="username"></label>
+          <label class="field-label">Mot de passe<input name="password" type="password" required autocomplete="current-password"></label>
+          <button class="button button-primary" type="submit">Se connecter</button>
+        </form>
+        <p class="owner-auth-note">Connectez-vous pour gérer les recettes partagées.</p>
+        <button class="button button-outline hidden" id="sync-local-button" type="button">Publier les recettes de cet appareil</button>
+        <button class="button button-outline owner-logout-button hidden" id="owner-logout-button" type="button">Déconnexion</button>
+      </section>
       <div class="sidebar-note">
         <span class="note-icon">♡</span>
         <p>Les bonnes recettes sont faites pour être partagées… ou gardées secrètes.</p>
@@ -41,8 +52,6 @@
         <div class="breadcrumb">MON CARNET <span>/</span> <strong id="breadcrumb-current">MES RECETTES</strong></div>
         <div class="topbar-actions">
           <span class="sync-status" id="sync-status" role="status" aria-live="polite">Connexion au carnet partagé…</span>
-          <button class="button button-outline owner-login-button" id="owner-login-button" type="button">Connexion propriétaire</button>
-          <button class="button button-outline owner-login-button hidden" id="owner-logout-button" type="button">Déconnexion</button>
           <button class="topbar-add hidden" data-go="add"><span>＋</span> Nouvelle recette</button>
         </div>
       </header>
@@ -162,21 +171,6 @@
       </footer>
     </main>
   </div>
-
-  <dialog class="owner-auth-dialog" id="owner-auth-dialog" aria-labelledby="owner-auth-title">
-    <button class="dialog-close" id="owner-auth-close" type="button" aria-label="Fermer">×</button>
-    <div class="owner-auth-content">
-      <p class="eyebrow"><span class="eyebrow-line"></span> ESPACE PROPRIÉTAIRE</p>
-      <h2 id="owner-auth-title">Connexion</h2>
-      <form id="owner-login-form">
-        <label class="field-label">Adresse e-mail<input name="email" type="email" required autocomplete="username"></label>
-        <label class="field-label">Mot de passe<input name="password" type="password" required autocomplete="current-password"></label>
-        <button class="button button-primary" type="submit">Se connecter</button>
-      </form>
-      <p class="owner-auth-note">Le compte propriétaire doit être créé et activé dans Firebase Authentication.</p>
-      <button class="button button-outline hidden" id="sync-local-button" type="button">Publier les recettes de cet appareil</button>
-    </div>
-  </dialog>
 
   <dialog class="recipe-dialog" id="recipe-dialog" aria-labelledby="dialog-title">
     <button class="dialog-close" id="dialog-close" aria-label="Fermer">×</button>
