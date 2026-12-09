@@ -294,6 +294,7 @@ function renderRecipes() {
             <span>◷ ${Number(recipe.prepTime || 0) + Number(recipe.cookTime || 0)} min</span>
             <span>♧ ${escapeHtml(getSelectedServings(recipe))} portions</span>
             <span>☷ ${(recipe.ingredients || []).length} ingrédients</span>
+            <span class="recipe-rating">${renderRatingInline(recipe)}</span>
           </div>
         </div>
       </button>
@@ -307,6 +308,51 @@ function renderRecipes() {
   });
   document.getElementById("recipe-empty").classList.toggle("hidden", visible.length !== 0);
   grid.classList.toggle("hidden", visible.length === 0);
+}
+
+function getReviewStats(recipe) {
+  const reviews = Array.isArray(recipe.reviews)
+    ? recipe.reviews.filter((review) => review && Number.isInteger(Number(review.rating)) && Number(review.rating) >= 1 && Number(review.rating) <= 5)
+    : [];
+  const average = reviews.length
+    ? reviews.reduce((sum, review) => sum + Number(review.rating), 0) / reviews.length
+    : 0;
+  return { reviews, average, count: reviews.length };
+}
+
+function renderStars(rating) {
+  const roundedRating = Math.max(0, Math.min(5, Math.round(Number(rating) || 0)));
+  const label = `${Number(rating).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} sur 5`;
+  return `<span class="display-stars" role="img" aria-label="${escapeHtml(label)}">${"★".repeat(roundedRating)}<span class="stars-empty">${"☆".repeat(5 - roundedRating)}</span></span>`;
+}
+
+function renderRatingInline(recipe) {
+  const { count, average } = getReviewStats(recipe);
+  return count
+    ? `<span class="rating-value">★ ${average.toFixed(1).replace(".", ",")}</span> <span class="rating-count">(${count})</span>`
+    : `<span class="rating-empty">☆ Pas encore notée</span>`;
+}
+
+function renderRecipeReviews(recipe) {
+  const { reviews, average, count } = getReviewStats(recipe);
+  const summary = document.getElementById("reviews-summary");
+  const list = document.getElementById("reviews-list");
+  if (!summary || !list) return;
+
+  summary.innerHTML = count
+    ? `<strong class="review-average">${average.toFixed(1).replace(".", ",")}<span> / 5</span></strong>${renderStars(average)}<span class="review-count">${count} avis</span>`
+    : `<strong class="review-average">—<span> / 5</span></strong>${renderStars(0)}<span class="review-count">Aucun avis pour le moment</span>`;
+
+  list.innerHTML = count
+    ? [...reviews].reverse().map((review) => {
+      const date = review.createdAt ? new Date(review.createdAt) : null;
+      const dateLabel = date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString("fr-FR") : "";
+      return `<article class="review-item">
+        <div class="review-item-head"><strong>${escapeHtml(review.name || "Visiteur")}</strong>${renderStars(Number(review.rating))}<time>${escapeHtml(dateLabel)}</time></div>
+        <p>${escapeHtml(review.comment || "")}</p>
+      </article>`;
+    }).join("")
+    : `<p class="reviews-empty">Soyez le premier à partager votre avis sur cette recette.</p>`;
 }
 
 function openRecipe(id) {
@@ -339,9 +385,35 @@ function openRecipe(id) {
       ${video ? `<section class="recipe-video-section"><h3>Vidéo de la recette</h3><div class="video-player video-player-${video.platform}"><iframe src="${escapeHtml(video.src)}" title="Vidéo de ${escapeHtml(recipe.title)}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe></div></section>` : ""}
       <h3>Ingrédients</h3><ul id="recipe-ingredient-list">${(recipe.ingredients || []).map((item) => `<li>${escapeHtml(scaleIngredient(item, baseServings, selectedServings))}</li>`).join("")}</ul>
       ${instructions.length ? `<h3>Préparation</h3><ol>${instructions.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol>` : ""}
+      <section class="recipe-variants-section">
+        <h3>Variantes, astuces et explications d’épices</h3>
+        <form id="variants-form">
+          <label class="sr-only" for="recipe-variants">Variantes, astuces et explications d’épices</label>
+          <textarea id="recipe-variants" name="variants" rows="4" maxlength="1500" placeholder="Ajoutez ici vos variantes, astuces de préparation ou explications sur les épices…">${escapeHtml(recipe.variants || "")}</textarea>
+          <button class="button button-outline" type="submit">Enregistrer ces notes</button>
+        </form>
+      </section>
       ${sourceUrl ? `<p><a class="source-link" href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener noreferrer">Voir la publication d’origine ↗</a></p>` : ""}
       <div class="detail-actions"><button class="button button-primary" id="add-recipe-to-list">＋ Ajouter les ingrédients aux courses</button><button class="button button-outline" id="delete-recipe">Supprimer la recette</button></div>
+      <section class="reviews-section">
+        <h3>Avis et notes</h3>
+        <div class="reviews-summary" id="reviews-summary"></div>
+        <p class="review-storage-note">Les avis sont enregistrés dans ce navigateur.</p>
+        <form class="review-form" id="review-form">
+          <fieldset class="rating-fieldset">
+            <legend>Votre note <span aria-hidden="true">*</span></legend>
+            <div class="star-picker">
+              ${[1, 2, 3, 4, 5].map((rating) => `<label data-rating="${rating}"><input type="radio" name="reviewRating" value="${rating}" required><span aria-hidden="true">★</span><span class="sr-only">${rating} étoile${rating > 1 ? "s" : ""}</span></label>`).join("")}
+            </div>
+          </fieldset>
+          <label class="field-label">Votre prénom<input name="reviewName" required maxlength="50" placeholder="Ex. Camille"></label>
+          <label class="field-label">Votre commentaire<textarea name="reviewComment" rows="3" required maxlength="500" placeholder="Qu’avez-vous pensé de cette recette ?"></textarea></label>
+          <button class="button button-primary" type="submit">Publier mon avis</button>
+        </form>
+        <div class="reviews-list" id="reviews-list"></div>
+      </section>
     </div>`;
+  renderRecipeReviews(recipe);
   const detailPhoto = document.querySelector("#recipe-detail .recipe-photo-image");
   if (detailPhoto) attachRecipePhotoFallback(detailPhoto, recipe);
   document.getElementById("change-recipe-photo").addEventListener("click", () => document.getElementById("existing-recipe-photo-file").click());
@@ -364,6 +436,54 @@ function openRecipe(id) {
       return;
     }
     updateRecipePhoto(recipe, source);
+  });
+  document.getElementById("variants-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const previousVariants = recipe.variants || "";
+    recipe.variants = document.getElementById("recipe-variants").value.trim();
+    try {
+      saveRecipes();
+    } catch {
+      recipe.variants = previousVariants;
+      return;
+    }
+    showToast("Variantes et astuces enregistrées.");
+  });
+  document.querySelectorAll(".star-picker input[name='reviewRating']").forEach((input) => input.addEventListener("change", () => {
+    document.querySelectorAll(".star-picker label").forEach((label) => {
+      label.classList.toggle("selected", Number(label.dataset.rating) <= Number(input.value));
+    });
+  }));
+  document.getElementById("review-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    const name = String(formData.get("reviewName") || "").trim();
+    const comment = String(formData.get("reviewComment") || "").trim();
+    const rating = Number(formData.get("reviewRating"));
+    if (!name || !comment || !Number.isInteger(rating) || rating < 1 || rating > 5) {
+      showToast("Indiquez votre prénom, une note de 1 à 5 et un commentaire.");
+      return;
+    }
+
+    const previousReviews = recipe.reviews;
+    recipe.reviews = [...(Array.isArray(recipe.reviews) ? recipe.reviews : []), {
+      id: crypto.randomUUID(),
+      name,
+      comment,
+      rating,
+      createdAt: new Date().toISOString()
+    }];
+    try {
+      saveRecipes();
+    } catch {
+      recipe.reviews = previousReviews;
+      return;
+    }
+    event.currentTarget.reset();
+    document.querySelectorAll(".star-picker label").forEach((label) => label.classList.remove("selected"));
+    renderRecipeReviews(recipe);
+    renderRecipes();
+    showToast("Merci pour votre avis !");
   });
   const servingsInput = document.getElementById("recipe-servings");
   servingsInput.addEventListener("input", () => {
@@ -538,6 +658,7 @@ function makeRecipe(data, extra = {}) {
     description: (data.description || "").trim(),
     ingredients: linesFrom(data.ingredients || ""),
     instructions: linesFrom(data.instructions || ""),
+    variants: (data.variants || "").trim(),
     videoUrl: (data.videoUrl || "").trim(),
     ...extra
   };
