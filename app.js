@@ -45,6 +45,7 @@ let shoppingItems = loadJson(SHOPPING_KEY, []);
 let selectedCategory = "Toutes";
 let selectedPhoto = "";
 let selectedImportPhoto = "";
+let editingRecipeId = null;
 let toastTimer;
 
 if (!Array.isArray(recipes)) {
@@ -358,8 +359,12 @@ function renderRecipeReviews(recipe) {
 function openRecipe(id) {
   const recipe = recipes.find((item) => item.id === id);
   if (!recipe) return;
+  document.getElementById("recipe-detail").classList.remove("hidden");
+  document.getElementById("recipe-edit-panel").classList.add("hidden");
+  document.getElementById("recipe-dialog").setAttribute("aria-labelledby", "dialog-title");
+  editingRecipeId = null;
   const sourceUrl = safeUrl(recipe.sourceUrl);
-  const video = getVideoEmbed(recipe.videoUrl || recipe.sourceUrl);
+  const video = getVideoEmbed(recipe.videoUrl || (!recipe.videoUrlDisabled ? recipe.sourceUrl : ""));
   const instructions = (recipe.instructions || []).filter(Boolean);
   const baseServings = getBaseServings(recipe);
   const selectedServings = getSelectedServings(recipe);
@@ -394,7 +399,7 @@ function openRecipe(id) {
         </form>
       </section>
       ${sourceUrl ? `<p><a class="source-link" href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener noreferrer">Voir la publication d’origine ↗</a></p>` : ""}
-      <div class="detail-actions"><button class="button button-primary" id="add-recipe-to-list">＋ Ajouter les ingrédients aux courses</button><button class="button button-outline" id="delete-recipe">Supprimer la recette</button></div>
+      <div class="detail-actions"><button class="button button-outline" id="edit-recipe" type="button">Modifier la recette</button><button class="button button-primary" id="add-recipe-to-list">＋ Ajouter les ingrédients aux courses</button><button class="button button-outline" id="delete-recipe">Supprimer la recette</button></div>
       <section class="reviews-section">
         <h3>Avis et notes</h3>
         <div class="reviews-summary" id="reviews-summary"></div>
@@ -504,6 +509,7 @@ function openRecipe(id) {
     updateRecipePortions(recipe, nextServings);
   }));
   document.getElementById("add-recipe-to-list").addEventListener("click", () => addRecipeIngredients(recipe));
+  document.getElementById("edit-recipe").addEventListener("click", () => openRecipeEditor(recipe));
   document.getElementById("delete-recipe").addEventListener("click", () => {
     if (!window.confirm(`Supprimer « ${recipe.title} » de votre carnet ?`)) return;
     recipes = recipes.filter((item) => item.id !== recipe.id);
@@ -513,6 +519,135 @@ function openRecipe(id) {
     showToast("Recette supprimée.");
   });
   document.getElementById("recipe-dialog").showModal();
+}
+
+function openRecipeEditor(recipe) {
+  const form = document.getElementById("edit-recipe-form");
+  const servings = getSelectedServings(recipe);
+  form.elements.namedItem("title").value = recipe.title || "";
+  form.elements.namedItem("servings").value = servings;
+  form.elements.namedItem("prepTime").value = Number(recipe.prepTime) || 0;
+  form.elements.namedItem("cookTime").value = Number(recipe.cookTime) || 0;
+  form.elements.namedItem("ingredients").value = (recipe.ingredients || [])
+    .map((ingredient) => scaleIngredient(ingredient, getBaseServings(recipe), servings)).join("\n");
+  form.elements.namedItem("instructions").value = (recipe.instructions || []).join("\n");
+  form.elements.namedItem("videoUrl").value = recipe.videoUrl || (!recipe.videoUrlDisabled && getVideoEmbed(recipe.sourceUrl) ? recipe.sourceUrl : "");
+  editingRecipeId = recipe.id;
+  document.getElementById("recipe-detail").classList.add("hidden");
+  document.getElementById("recipe-edit-panel").classList.remove("hidden");
+  document.getElementById("recipe-dialog").setAttribute("aria-labelledby", "edit-recipe-heading");
+}
+
+function updateShoppingForEditedRecipe(recipe, previousIngredients, nextIngredients, servings) {
+  const usedIndexes = new Set();
+  let changed = false;
+  const updatedItems = [];
+
+  shoppingItems.forEach((item) => {
+    let ingredientIndex = item.recipeId === recipe.id ? Number(item.ingredientIndex) : -1;
+    if (ingredientIndex < 0 && !item.recipeId) {
+      ingredientIndex = previousIngredients.findIndex((ingredient, index) =>
+        !usedIndexes.has(index)
+        && item.text.trim().toLocaleLowerCase("fr") === ingredient.trim().toLocaleLowerCase("fr"));
+    }
+
+    if (ingredientIndex < 0) {
+      updatedItems.push(item);
+      return;
+    }
+
+    usedIndexes.add(ingredientIndex);
+    const ingredient = nextIngredients[ingredientIndex];
+    if (!ingredient) {
+      changed = true;
+      return;
+    }
+
+    const text = scaleIngredient(ingredient, servings, servings);
+    const updatedItem = {
+      ...item,
+      text,
+      checked: item.text === text ? item.checked : false,
+      recipeId: recipe.id,
+      ingredientIndex
+    };
+    if (JSON.stringify(updatedItem) !== JSON.stringify(item)) changed = true;
+    updatedItems.push(updatedItem);
+  });
+
+  return { items: changed ? updatedItems : shoppingItems, changed };
+}
+
+function saveEditedRecipe(event) {
+  event.preventDefault();
+  const recipe = recipes.find((item) => item.id === editingRecipeId);
+  if (!recipe) {
+    showToast("Cette recette n’existe plus.");
+    return;
+  }
+
+  const formData = Object.fromEntries(new FormData(event.currentTarget).entries());
+  const title = formData.title.trim();
+  const servings = Number(formData.servings);
+  const prepTime = Number(formData.prepTime);
+  const cookTime = Number(formData.cookTime);
+  const ingredients = linesFrom(formData.ingredients || "");
+  const instructions = linesFrom(formData.instructions || "");
+  if (!title || !ingredients.length
+    || !Number.isInteger(servings) || servings < 1 || servings > 100
+    || !Number.isInteger(prepTime) || prepTime < 0 || prepTime > 1440
+    || !Number.isInteger(cookTime) || cookTime < 0 || cookTime > 1440) {
+    showToast("Vérifiez le titre, les portions, les temps et la liste d’ingrédients.");
+    return;
+  }
+  if (!hasValidVideoUrl(formData)) return;
+
+  const previousRecipe = {
+    ...recipe,
+    ingredients: [...(recipe.ingredients || [])],
+    instructions: [...(recipe.instructions || [])]
+  };
+  const selectedServings = getSelectedServings(recipe);
+  const previousIngredients = previousRecipe.ingredients
+    .map((ingredient) => scaleIngredient(ingredient, getBaseServings(recipe), selectedServings));
+  const previousShoppingItems = shoppingItems;
+  const shoppingUpdate = updateShoppingForEditedRecipe(recipe, previousIngredients, ingredients, servings);
+
+  recipe.title = title;
+  recipe.servings = servings;
+  recipe.adjustedServings = servings;
+  recipe.prepTime = prepTime;
+  recipe.cookTime = cookTime;
+  recipe.ingredients = ingredients;
+  recipe.instructions = instructions;
+  recipe.videoUrl = formData.videoUrl.trim();
+  recipe.videoUrlDisabled = !recipe.videoUrl;
+  shoppingItems = shoppingUpdate.items;
+
+  let recipeSaved = false;
+  try {
+    saveRecipes();
+    recipeSaved = true;
+    if (shoppingUpdate.changed) saveShopping();
+  } catch {
+    Object.assign(recipe, previousRecipe);
+    shoppingItems = previousShoppingItems;
+    if (recipeSaved) {
+      try {
+        saveRecipes();
+      } catch (error) {
+        console.error("Impossible de rétablir la recette après l’échec de la liste de courses.", error);
+      }
+    }
+    return;
+  }
+
+  event.currentTarget.reset();
+  document.getElementById("recipe-dialog").close();
+  renderRecipes();
+  renderShopping();
+  openRecipe(recipe.id);
+  showToast("La recette a été modifiée et enregistrée sur cet appareil.");
 }
 
 function updateRecipePhoto(recipe, photo) {
@@ -830,6 +965,13 @@ document.getElementById("dialog-close").addEventListener("click", () => document
 document.getElementById("recipe-dialog").addEventListener("click", (event) => {
   if (event.target === event.currentTarget) event.currentTarget.close();
 });
+document.getElementById("cancel-recipe-edit").addEventListener("click", () => {
+  editingRecipeId = null;
+  document.getElementById("recipe-edit-panel").classList.add("hidden");
+  document.getElementById("recipe-detail").classList.remove("hidden");
+  document.getElementById("recipe-dialog").setAttribute("aria-labelledby", "dialog-title");
+});
+document.getElementById("edit-recipe-form").addEventListener("submit", saveEditedRecipe);
 
 renderRecipes();
 renderShopping();

@@ -160,6 +160,25 @@
   <dialog class="recipe-dialog" id="recipe-dialog" aria-labelledby="dialog-title">
     <button class="dialog-close" id="dialog-close" aria-label="Fermer">×</button>
     <div id="recipe-detail"></div>
+    <section class="recipe-edit-panel hidden" id="recipe-edit-panel" aria-labelledby="edit-recipe-heading">
+      <p class="eyebrow"><span class="eyebrow-line"></span> VOTRE RECETTE, VOS CORRECTIONS</p>
+      <h2 id="edit-recipe-heading">Modifier la recette</h2>
+      <form id="edit-recipe-form">
+        <label class="field-label">Titre<input name="title" required maxlength="90"></label>
+        <div class="edit-form-row">
+          <label class="field-label">Portions<input name="servings" type="number" min="1" max="100" step="1" required></label>
+          <label class="field-label">Préparation (minutes)<input name="prepTime" type="number" min="0" max="1440" step="1" required></label>
+          <label class="field-label">Cuisson (minutes)<input name="cookTime" type="number" min="0" max="1440" step="1" required></label>
+        </div>
+        <label class="field-label">Ingrédients <span class="field-hint">Un ingrédient par ligne</span><textarea name="ingredients" rows="8" required></textarea></label>
+        <label class="field-label">Étapes de préparation <span class="optional">facultatif</span><textarea name="instructions" rows="7"></textarea></label>
+        <label class="field-label">Lien vidéo YouTube ou TikTok <span class="optional">facultatif</span><input name="videoUrl" type="url" placeholder="https://youtu.be/…"></label>
+        <div class="edit-form-actions">
+          <button class="button button-outline" id="cancel-recipe-edit" type="button">Annuler</button>
+          <button class="button button-primary" type="submit">Enregistrer les modifications</button>
+        </div>
+      </form>
+    </section>
   </dialog>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>
