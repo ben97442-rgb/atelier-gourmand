@@ -146,6 +146,13 @@ function setSyncStatus(message, isError = false) {
   status.classList.toggle("sync-error", isError);
 }
 
+function setAdminPanelOpen(open) {
+  const panel = document.getElementById("owner-auth-panel");
+  const toggle = document.getElementById("admin-toggle");
+  panel.classList.toggle("hidden", !open);
+  toggle.setAttribute("aria-expanded", String(open));
+}
+
 function updateOwnerControls() {
   document.querySelectorAll('[data-view="add"], [data-view="import"], [data-go="add"]').forEach((button) => {
     button.classList.toggle("hidden", !isOwner);
@@ -562,6 +569,7 @@ function showToast(message) {
 function goTo(view) {
   if (!views.includes(view)) return;
   if (["add", "import"].includes(view) && !isOwner) {
+    setAdminPanelOpen(true);
     document.getElementById("owner-auth-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
     document.querySelector("#owner-login-form [name='email']").focus();
     showToast("Connectez-vous comme propriétaire pour modifier le carnet.");
@@ -1444,6 +1452,10 @@ document.getElementById("cancel-recipe-edit").addEventListener("click", () => {
   document.getElementById("recipe-dialog").setAttribute("aria-labelledby", "dialog-title");
 });
 document.getElementById("edit-recipe-form").addEventListener("submit", saveEditedRecipe);
+document.getElementById("admin-toggle").addEventListener("click", () => {
+  const isOpen = document.getElementById("admin-toggle").getAttribute("aria-expanded") === "true";
+  setAdminPanelOpen(!isOpen);
+});
 document.getElementById("owner-login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const formData = new FormData(event.currentTarget);

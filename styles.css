@@ -151,6 +151,8 @@ h1 em { color: #628364; font-weight: 500; }
 .owner-auth-panel .field-label input { padding: 9px 10px; font-size: 11px; }
 .owner-auth-panel .button { width: 100%; }
 .owner-auth-note { margin: 0; color: #92988f; font-size: 10px; line-height: 1.5; }
+.admin-toggle-button { align-self: flex-start; margin-top: 8px; padding: 4px 7px; border: 0; border-radius: 5px; color: #8b938a; background: transparent; font-size: 10px; text-transform: lowercase; }
+.admin-toggle-button:hover, .admin-toggle-button[aria-expanded="true"] { color: var(--green-dark); background: var(--green-pale); }
 .dialog-close { position: sticky; z-index: 2; top: 12px; float: right; width: 31px; height: 31px; margin: 12px 12px -43px 0; border: 0; border-radius: 50%; color: #39483d; background: #fffefaeb; font-size: 22px; }
 .recipe-edit-panel { padding: 30px; }.recipe-edit-panel > h2 { margin: 0 0 23px; font-family: var(--serif); font-size: 27px; }.recipe-edit-panel form { display: grid; gap: 16px; }.edit-form-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }.edit-form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 9px; padding-top: 5px; }
 .detail-cover { display: grid; height: 230px; place-items: center; overflow: hidden; background: #e9eddf; }.detail-cover img { width: 100%; height: 100%; object-fit: cover; }.detail-cover .cover-emoji { font-size: 83px; }
@@ -179,8 +181,8 @@ h1 em { color: #628364; font-weight: 500; }
 @media (max-width: 740px) { .export-label { display: none; } }
 @media (max-width: 380px) { .main-content { padding-right: 12px; padding-left: 12px; }.recipe-grid { gap: 8px; }.recipe-cover { height: 106px; }.recipe-meta { gap: 6px; }.nav-link { font-size: 7px; } }
 @media (max-width: 740px) {
-  .sidebar { inset: auto 0 0; width: auto; height: auto; max-height: 48vh; flex-direction: column; align-items: stretch; justify-content: flex-start; overflow-y: auto; padding: 8px 10px max(8px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); border-right: 0; }
-  .main-content { padding-bottom: calc(48vh + 24px); }
+  .sidebar { position: relative; inset: auto; width: auto; height: auto; max-height: 48vh; flex-direction: column; align-items: stretch; justify-content: flex-start; overflow-y: auto; padding: 8px 10px; border-top: 0; border-right: 0; border-bottom: 1px solid var(--line); }
+  .main-content { padding-bottom: 90px; }
   .main-nav { display: grid; width: 100%; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; }
   .nav-link { width: 100%; min-width: 0; padding: 7px 3px; }
   .owner-auth-panel { margin-top: 7px; }

@@ -29,7 +29,8 @@
         <button class="nav-link" data-view="shopping"><span class="nav-icon">▤</span>Liste de courses <span class="nav-count" id="shopping-count">0</span></button>
         <button class="nav-link" data-action="export" type="button" title="Télécharger une sauvegarde JSON"><span class="nav-icon">⇩</span>Exporter le carnet <span class="export-label">(JSON)</span></button>
       </nav>
-      <section class="owner-auth-panel" id="owner-auth-panel" aria-labelledby="owner-auth-title">
+      <button class="admin-toggle-button" id="admin-toggle" type="button" aria-expanded="false" aria-controls="owner-auth-panel">admin</button>
+      <section class="owner-auth-panel hidden" id="owner-auth-panel" aria-labelledby="owner-auth-title">
         <h2 id="owner-auth-title">Espace propriétaire</h2>
         <form id="owner-login-form">
           <label class="field-label">Adresse e-mail<input name="email" type="email" required autocomplete="username"></label>
