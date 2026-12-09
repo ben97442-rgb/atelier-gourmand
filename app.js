@@ -87,6 +87,36 @@ function saveShopping() {
   }
 }
 
+function exportNotebook() {
+  const backup = {
+    format: "le-carnet-backup",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    recipes,
+    shoppingItems
+  };
+  const date = new Date().toISOString().slice(0, 10);
+  let downloadUrl = "";
+  let link;
+  try {
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json;charset=utf-8" });
+    downloadUrl = URL.createObjectURL(blob);
+    link = document.createElement("a");
+    link.href = downloadUrl;
+    link.download = `atelier-gourmand-carnet-${date}.json`;
+    link.hidden = true;
+    document.body.appendChild(link);
+    link.click();
+    showToast(`Sauvegarde JSON téléchargée (${recipes.length} recettes).`);
+  } catch (error) {
+    console.error("Impossible de créer la sauvegarde JSON.", error);
+    showToast("L’export a échoué. Vérifiez l’espace disponible sur votre appareil.");
+  } finally {
+    if (link) link.remove();
+    if (downloadUrl) window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+  }
+}
+
 function getPhotoSource(photo) {
   if (typeof photo !== "string") return "";
   if (/^data:image\/(?:jpeg|png|webp);base64,/i.test(photo)) return photo;
@@ -816,6 +846,7 @@ function hasValidVideoUrl(data) {
 
 document.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => goTo(button.dataset.view)));
 document.querySelectorAll("[data-go]").forEach((button) => button.addEventListener("click", () => goTo(button.dataset.go)));
+document.querySelector('[data-action="export"]').addEventListener("click", exportNotebook);
 document.getElementById("recipe-search").addEventListener("input", renderRecipes);
 document.querySelectorAll(".filter-chip").forEach((button) => button.addEventListener("click", () => {
   selectedCategory = button.dataset.category;
