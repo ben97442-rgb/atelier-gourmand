@@ -6,6 +6,11 @@ service cloud.firestore {
         && request.auth.token.email == 'ben97442@gmail.com';
     }
 
+    function isUser(userId) {
+      return request.auth != null
+        && request.auth.uid == userId;
+    }
+
     function validReview(reviewId) {
       return request.auth != null
         && request.auth.token.firebase.sign_in_provider == 'anonymous'
@@ -56,6 +61,22 @@ service cloud.firestore {
           || (validReview(reviewId) && validReviewAggregate(recipeId, reviewId));
         allow update, delete: if isOwner();
       }
+    }
+
+    match /users/{userId}/shoppingData/{dataId} {
+      allow read, delete: if isUser(userId) && dataId == 'current';
+      allow create, update: if isUser(userId)
+        && dataId == 'current'
+        && request.resource.data.keys().hasOnly(['currentStore', 'customStores', 'priceRecords', 'updatedAt'])
+        && request.resource.data.keys().hasAll(['currentStore', 'customStores', 'priceRecords', 'updatedAt'])
+        && request.resource.data.currentStore is string
+        && request.resource.data.currentStore.size() > 0
+        && request.resource.data.currentStore.size() <= 80
+        && request.resource.data.customStores is list
+        && request.resource.data.customStores.size() <= 50
+        && request.resource.data.priceRecords is list
+        && request.resource.data.priceRecords.size() <= 500
+        && request.resource.data.updatedAt is string;
     }
   }
 }

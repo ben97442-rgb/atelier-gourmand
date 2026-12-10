@@ -10,6 +10,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   getFirestore,
   onSnapshot,
@@ -34,10 +35,19 @@ const db = getFirestore(firebaseApp);
 const STORAGE_KEY = "le-carnet-recettes-v1";
 const SHOPPING_KEY = "le-carnet-courses-v1";
 const WEEKLY_PLAN_KEY = "le-carnet-planning-v1";
+const SHOPPING_SETTINGS_KEY = "le-carnet-magasins-v1";
+const SHOPPING_PRICES_KEY = "le-carnet-prix-magasins-v1";
+const LOYALTY_CARDS_KEY = "le-carnet-cartes-fidelite-v1";
 const HTML5_QR_CODE_URL = "https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js";
+const JS_BARCODE_URL = "https://cdn.jsdelivr.net/npm/jsbarcode@3.12.1/dist/JsBarcode.all.min.js";
+const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
+const CATALOG_PHOTO_MAX_DATA_LENGTH = 350_000;
 const WEEK_DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
 const MEALS = [{ id: "midi", label: "Midi" }, { id: "soir", label: "Soir" }];
+const DEFAULT_STORES = ["Leclerc", "Carrefour", "Run Market", "Super U Leader Price", "Score", "Inter Marché", "Autre"];
 const SHOPPING_AISLES = ["Fruits & légumes", "Boucherie & poissonnerie", "Produits frais", "Boulangerie", "Surgelés", "Boissons", "Épicerie", "Autres"];
+const PACKAGE_UNITS = ["g", "kg", "ml", "L"];
+const PACKAGE_TYPES = ["Vrac", "Sachet", "Sous vide", "Barquette", "Lot"];
 const INGREDIENT_QUANTITY_PATTERN = /^(\s*)(\d+\s+(?:\d+\/\d+|[¼½¾⅓⅔⅛⅜⅝⅞])|\d+[¼½¾⅓⅔⅛⅜⅝⅞]|\d+\/\d+|\d+(?:[.,]\d+)?|[¼½¾⅛⅜⅝⅞⅓⅔])(?=\s|[a-zA-ZÀ-ÿµμ%°]|$)/u;
 
 const starterRecipes = [
@@ -82,6 +92,14 @@ const starterRecipes = [
 let recipes = loadJson(STORAGE_KEY, null);
 let shoppingItems = loadJson(SHOPPING_KEY, []);
 let weeklyPlan = loadJson(WEEKLY_PLAN_KEY, {});
+let shoppingSettings = loadJson(SHOPPING_SETTINGS_KEY, {});
+if (!shoppingSettings || typeof shoppingSettings !== "object" || Array.isArray(shoppingSettings)) shoppingSettings = {};
+let customStores = Array.isArray(shoppingSettings.customStores)
+  ? shoppingSettings.customStores.filter((store) => typeof store === "string" && store.trim()).map((store) => store.trim())
+  : [];
+let currentStore = typeof shoppingSettings.currentStore === "string" ? shoppingSettings.currentStore : DEFAULT_STORES[0];
+let priceRecords = loadJson(SHOPPING_PRICES_KEY, []);
+let loyaltyCards = loadJson(LOYALTY_CARDS_KEY, []);
 let selectedCategory = "Toutes";
 let selectedPhoto = "";
 let selectedImportPhoto = "";
@@ -97,6 +115,21 @@ let html5QrCode = null;
 let html5QrCodeLoadPromise = null;
 let isProductScannerRunning = false;
 let productLookupPending = false;
+let loyaltyScanner = null;
+let isLoyaltyScannerRunning = false;
+let isLoyaltyScannerStarting = false;
+let loyaltyBarcodeLoadPromise = null;
+let loyaltyLookupPending = false;
+let pendingCatalogPhoto = "";
+let catalogPhotoGeneration = 0;
+let isCatalogPhotoProcessing = false;
+let tesseractLoadPromise = null;
+let catalogOcrWorkerPromise = null;
+let privateShoppingLoadGeneration = 0;
+let privateShoppingSyncTimer = 0;
+let lastPrivateShoppingSyncUid = "";
+let privateShoppingWriteQueue = Promise.resolve();
+let isProductScannerStarting = false;
 
 if (!Array.isArray(recipes)) {
   recipes = starterRecipes;
@@ -104,6 +137,16 @@ if (!Array.isArray(recipes)) {
 }
 if (!Array.isArray(shoppingItems)) shoppingItems = [];
 if (!weeklyPlan || typeof weeklyPlan !== "object" || Array.isArray(weeklyPlan)) weeklyPlan = {};
+if (!Array.isArray(priceRecords)) priceRecords = [];
+if (!Array.isArray(loyaltyCards)) loyaltyCards = [];
+const knownStoreNames = new Set(DEFAULT_STORES.map((store) => store.toLocaleLowerCase("fr")));
+customStores = customStores.filter((store) => {
+  const key = store.toLocaleLowerCase("fr");
+  if (knownStoreNames.has(key)) return false;
+  knownStoreNames.add(key);
+  return true;
+});
+if (![...DEFAULT_STORES, ...customStores].includes(currentStore)) currentStore = DEFAULT_STORES[0];
 let localRecipesForInitialSync = JSON.parse(JSON.stringify(recipes));
 
 const views = ["recipes", "add", "import", "shopping"];
@@ -388,7 +431,9 @@ async function exportNotebook() {
     version: 1,
     exportedAt: new Date().toISOString(),
     recipes: exportedRecipes,
-    shoppingItems
+    shoppingItems,
+    shoppingSettings,
+    priceRecords
   };
   const date = new Date().toISOString().slice(0, 10);
   let downloadUrl = "";
@@ -1032,6 +1077,7 @@ function updateShoppingForEditedRecipe(recipe, previousIngredients, nextIngredie
       ...item,
       text,
       checked: item.text === text ? item.checked : false,
+      ...packageDetailsForText(text, item),
       recipeId: recipe.id,
       ingredientIndex
     };
@@ -1190,7 +1236,9 @@ function updateRecipePortions(recipe, targetServings) {
   shoppingItems = shoppingItems.map((item) => {
     if (item.recipeId !== recipe.id) return item;
     const ingredient = recipe.ingredients[item.ingredientIndex];
-    return ingredient ? { ...item, text: scaleIngredient(ingredient, baseServings, targetServings) } : item;
+    if (!ingredient) return item;
+    const text = scaleIngredient(ingredient, baseServings, targetServings);
+    return { ...item, text, ...packageDetailsForText(text, item) };
   });
   if (shoppingItems.some((item, index) => item !== previousShoppingItems[index])) {
     try {
@@ -1225,8 +1273,16 @@ function addRecipeIngredients(recipe) {
     }
     if (item) {
       item.text = text;
+      Object.assign(item, packageDetailsForText(text, item));
     } else {
-      newItems.push({ id: crypto.randomUUID(), text, checked: false, recipeId: recipe.id, ingredientIndex });
+      newItems.push({
+        id: crypto.randomUUID(),
+        text,
+        checked: false,
+        ...packageDetailsForText(text),
+        recipeId: recipe.id,
+        ingredientIndex
+      });
     }
   });
   shoppingItems = [...updatedShoppingItems, ...newItems];
@@ -1263,7 +1319,14 @@ function plannedIngredientItems() {
   const groupedIngredients = new Map();
   const previousState = new Map(shoppingItems
     .filter((item) => item.source === "planning")
-    .map((item) => [item.planKey, { checked: item.checked, price: item.price }]));
+    .map((item) => [item.planKey, {
+      checked: item.checked,
+      price: item.price,
+      packageQuantity: item.packageQuantity,
+      packageUnit: item.packageUnit,
+      packageSource: item.packageSource,
+      packaging: item.packaging
+    }]));
 
   Object.values(weeklyPlan).forEach((slot) => {
     if (!slot || !slot.recipeId) return;
@@ -1288,15 +1351,17 @@ function plannedIngredientItems() {
 
   return Array.from(groupedIngredients.entries()).map(([planKey, ingredient]) => {
     const previous = previousState.get(planKey);
+    const text = ingredient.quantity === null
+      ? ingredient.text
+      : `${formatIngredientQuantity(ingredient.quantity)} ${ingredient.description}`;
     return {
       id: crypto.randomUUID(),
-      text: ingredient.quantity === null
-        ? ingredient.text
-        : `${formatIngredientQuantity(ingredient.quantity)} ${ingredient.description}`,
+      text,
       checked: Boolean(previous && previous.checked),
       price: previous ? previous.price : "",
       source: "planning",
-      planKey
+      planKey,
+      ...packageDetailsForText(text, previous)
     };
   });
 }
@@ -1422,6 +1487,740 @@ function copyShoppingList() {
   else showToast("Copie impossible. Sélectionnez la liste et copiez-la manuellement.");
 }
 
+function getStoreNames() {
+  return [...DEFAULT_STORES, ...customStores];
+}
+
+function renderStoreControls() {
+  const stores = getStoreNames();
+  const shoppingSelect = document.getElementById("shopping-store");
+  const loyaltySelect = document.getElementById("loyalty-store");
+  shoppingSelect.innerHTML = stores.map((store) =>
+    `<option value="${escapeHtml(store)}">${escapeHtml(store)}</option>`).join("");
+  shoppingSelect.value = stores.includes(currentStore) ? currentStore : DEFAULT_STORES[0];
+  const previousLoyaltyStore = loyaltySelect.value;
+  loyaltySelect.innerHTML = stores.map((store) =>
+    `<option value="${escapeHtml(store)}">${escapeHtml(store)}</option>`).join("");
+  loyaltySelect.value = stores.includes(previousLoyaltyStore) ? previousLoyaltyStore : currentStore;
+}
+
+function saveShoppingSettingsLocal() {
+  const settings = { currentStore, customStores };
+  try {
+    localStorage.setItem(SHOPPING_SETTINGS_KEY, JSON.stringify(settings));
+    shoppingSettings = settings;
+  } catch (error) {
+    console.error("Impossible d’enregistrer les magasins.", error);
+    showToast("Impossible d’enregistrer les préférences de magasin.");
+    throw error;
+  }
+}
+
+function savePriceRecordsLocal() {
+  try {
+    localStorage.setItem(SHOPPING_PRICES_KEY, JSON.stringify(priceRecords));
+  } catch (error) {
+    console.error("Impossible d’enregistrer les prix par magasin.", error);
+    showToast("Impossible d’enregistrer l’historique des prix.");
+    throw error;
+  }
+}
+
+function saveLoyaltyCardsLocal() {
+  try {
+    localStorage.setItem(LOYALTY_CARDS_KEY, JSON.stringify(loyaltyCards));
+  } catch (error) {
+    console.error("Impossible d’enregistrer les cartes de fidélité.", error);
+    showToast("Impossible d’enregistrer les cartes sur cet appareil.");
+    throw error;
+  }
+}
+
+function getArticleKey(item) {
+  const barcode = String(item.barcode || "").trim();
+  if (barcode) return `barcode:${barcode}`;
+  const name = String(item.text || "").replace(INGREDIENT_QUANTITY_PATTERN, "").trim();
+  return `name:${normalizedIngredient(name || item.text || "")}`;
+}
+
+function getPriceRecord(item) {
+  const articleKey = getArticleKey(item);
+  return priceRecords.find((record) => record.articleKey === articleKey);
+}
+
+function getStorePrice(item, store = currentStore) {
+  const record = getPriceRecord(item);
+  const entry = record && Array.isArray(record.prices)
+    ? record.prices.find((price) => price.store === store)
+    : null;
+  if (entry && Number.isFinite(Number(entry.price)) && Number(entry.price) >= 0) return Number(entry.price);
+  return null;
+}
+
+function normalizePackageUnit(unit, quantity) {
+  const normalized = String(unit || "").toLocaleLowerCase("fr").trim().replace(/\s/g, "");
+  if (/^(?:g|grammes?|grams?)$/.test(normalized)) return { packageQuantity: quantity, packageUnit: "g" };
+  if (/^(?:kg|kilogrammes?|kilograms?)$/.test(normalized)) return { packageQuantity: quantity, packageUnit: "kg" };
+  if (/^(?:ml|millilitres?|milliliters?)$/.test(normalized)) return { packageQuantity: quantity, packageUnit: "ml" };
+  if (/^(?:cl|centilitres?|centiliters?)$/.test(normalized)) return { packageQuantity: quantity * 10, packageUnit: "ml" };
+  if (/^(?:l|litres?|liters?)$/.test(normalized)) return { packageQuantity: quantity, packageUnit: "L" };
+  return null;
+}
+
+function parsePackageQuantity(value) {
+  const quantityPattern = "((?:\\d+\\s+(?:\\d+\\/\\d+|[¼½¾⅓⅔⅛⅜⅝⅞])|\\d+[¼½¾⅓⅔⅛⅜⅝⅞]|\\d+\\/\\d+|\\d+(?:[.,]\\d+)?|[¼½¾⅛⅜⅝⅞⅓⅔]))";
+  const unitPattern = "(kilogrammes?|kilograms?|kg|grammes?|grams?|g|millilitres?|milliliters?|ml|centilitres?|centiliters?|cl|litres?|liters?|l)";
+  const match = String(value || "").trim().match(new RegExp(`^${quantityPattern}\\s*${unitPattern}\\b`, "i"));
+  if (!match) return null;
+  const quantity = parseIngredientQuantity(match[1].replace(/\s+/g, " "));
+  if (!Number.isFinite(quantity) || quantity <= 0) return null;
+  return normalizePackageUnit(match[2], quantity);
+}
+
+function packageDetailsForText(text, previousItem = null) {
+  const parsed = parsePackageQuantity(text);
+  const preservePrevious = previousItem
+    && previousItem.packageSource !== "recipe"
+    && getPackageMeasure(previousItem);
+  return {
+    packageQuantity: preservePrevious ? previousItem.packageQuantity : parsed ? parsed.packageQuantity : "",
+    packageUnit: preservePrevious ? previousItem.packageUnit : parsed ? parsed.packageUnit : "",
+    packageSource: preservePrevious ? previousItem.packageSource || "manual" : parsed ? "recipe" : "",
+    packaging: previousItem && PACKAGE_TYPES.includes(previousItem.packaging) ? previousItem.packaging : ""
+  };
+}
+
+function openFoodFactsPackage(product) {
+  const quantity = Number(String(product.product_quantity || "").replace(",", "."));
+  if (Number.isFinite(quantity) && quantity > 0) {
+    const normalized = normalizePackageUnit(product.product_quantity_unit, quantity);
+    if (normalized) return normalized;
+  }
+  return parsePackageQuantity(product.quantity)
+    || parsePackageQuantity(product.product_quantity);
+}
+
+function openFoodFactsPackaging(product) {
+  const packaging = [product.packaging, ...(Array.isArray(product.packaging_tags) ? product.packaging_tags : [])]
+    .filter((value) => typeof value === "string")
+    .join(" ")
+    .toLocaleLowerCase("fr");
+  if (/(?:sous[\s-]*vide|vacuum)/.test(packaging)) return "Sous vide";
+  if (/\b(?:vrac|bulk|loose)\b/.test(packaging)) return "Vrac";
+  if (/\b(?:sachets?|bags?|pouches?)\b/.test(packaging)) return "Sachet";
+  if (/\b(?:barquettes?|trays?)\b/.test(packaging)) return "Barquette";
+  if (/\b(?:lots?|packs?|multi[\s-]?packs?|bundles?)\b/.test(packaging)) return "Lot";
+  return "";
+}
+
+function getPackageMeasure(item) {
+  const quantity = Number(item.packageQuantity);
+  if (!Number.isFinite(quantity) || quantity <= 0) return null;
+  if (item.packageUnit === "g") return { amount: quantity / 1000, unit: "kg" };
+  if (item.packageUnit === "kg") return { amount: quantity, unit: "kg" };
+  if (item.packageUnit === "ml") return { amount: quantity / 1000, unit: "L" };
+  if (item.packageUnit === "L") return { amount: quantity, unit: "L" };
+  return null;
+}
+
+function getArticlePriceComparison(item) {
+  const record = getPriceRecord(item);
+  const availablePrices = record && Array.isArray(record.prices)
+    ? record.prices.filter((entry) => entry && typeof entry.store === "string"
+      && Number.isFinite(Number(entry.price)) && Number(entry.price) >= 0)
+    : [];
+  const storeOrder = getStoreNames();
+  availablePrices.sort((a, b) => storeOrder.indexOf(a.store) - storeOrder.indexOf(b.store));
+  if (!availablePrices.length) return `<small class="price-comparison price-comparison-empty" data-price-comparison="${escapeHtml(item.id)}">Prix à comparer par magasin</small>`;
+  const measure = getPackageMeasure(item);
+  const unitPrices = measure
+    ? availablePrices.map((entry) => Number(entry.price) / measure.amount)
+    : [];
+  const cheapest = measure
+    ? Math.min(...unitPrices)
+    : Math.min(...availablePrices.map((entry) => Number(entry.price)));
+  const priceFormat = new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR" });
+  return `<small class="price-comparison" data-price-comparison="${escapeHtml(item.id)}">${availablePrices.map((entry, index) => {
+    const price = Number(entry.price);
+    const unitPrice = measure ? unitPrices[index] : null;
+    const text = `${escapeHtml(entry.store)} : ${priceFormat.format(price)}${measure ? ` (${priceFormat.format(unitPrice)}/${measure.unit})` : ""}`;
+    const isCheapest = measure ? unitPrice === cheapest : price === cheapest;
+    const output = isCheapest
+      ? `<strong class="store-price store-price-cheapest">${text}</strong>`
+      : `<span class="store-price">${text}</span>`;
+    return `${index ? " | " : ""}${output}`;
+  }).join("")}</small>`;
+}
+
+function getShoppingPhoto(item) {
+  const photo = item && item.photo;
+  return typeof photo === "string"
+    && photo.length <= CATALOG_PHOTO_MAX_DATA_LENGTH
+    && /^data:image\/jpeg;base64,[a-z0-9+/]+=*$/i.test(photo)
+    ? photo
+    : "";
+}
+
+function createCatalogJpegDataUrl(image, maxDimension, quality) {
+  const scale = Math.min(1, maxDimension / image.naturalWidth, maxDimension / image.naturalHeight);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Le navigateur ne peut pas traiter cette image.");
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/jpeg", quality);
+}
+
+async function compressCatalogPhoto(file) {
+  const imageUrl = URL.createObjectURL(file);
+  let image;
+  try {
+    image = await new Promise((resolve, reject) => {
+      const loadedImage = new Image();
+      loadedImage.onload = () => resolve(loadedImage);
+      loadedImage.onerror = () => reject(new Error("Le fichier ne peut pas être lu comme une image."));
+      loadedImage.src = imageUrl;
+    });
+  } finally {
+    URL.revokeObjectURL(imageUrl);
+  }
+  if (!image.naturalWidth || !image.naturalHeight) throw new Error("Les dimensions de la photo sont invalides.");
+
+  let thumbnail = createCatalogJpegDataUrl(image, 400, 0.68);
+  if (thumbnail.length > CATALOG_PHOTO_MAX_DATA_LENGTH) {
+    thumbnail = createCatalogJpegDataUrl(image, 320, 0.5);
+  }
+  if (thumbnail.length > CATALOG_PHOTO_MAX_DATA_LENGTH) {
+    throw new Error("Cette image ne peut pas être suffisamment compressée pour le stockage local.");
+  }
+  return {
+    thumbnail,
+    ocrImage: createCatalogJpegDataUrl(image, 1600, 0.82)
+  };
+}
+
+function loadTesseract() {
+  if (window.Tesseract) return Promise.resolve(window.Tesseract);
+  if (tesseractLoadPromise) return tesseractLoadPromise;
+  tesseractLoadPromise = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = TESSERACT_URL;
+    script.async = true;
+    script.onload = () => {
+      if (window.Tesseract) resolve(window.Tesseract);
+      else {
+        tesseractLoadPromise = null;
+        reject(new Error("Tesseract.js n’a pas fourni son moteur OCR."));
+      }
+    };
+    script.onerror = () => {
+      tesseractLoadPromise = null;
+      reject(new Error("Tesseract.js n’a pas pu être téléchargé."));
+    };
+    document.head.appendChild(script);
+  });
+  return tesseractLoadPromise;
+}
+
+async function getCatalogOcrWorker() {
+  const Tesseract = await loadTesseract();
+  if (!catalogOcrWorkerPromise) {
+    catalogOcrWorkerPromise = Tesseract.createWorker("fra", 1, {
+      logger: (progress) => {
+        if (progress && progress.status === "recognizing text") {
+          const percent = Math.round((progress.progress || 0) * 100);
+          setCatalogPhotoStatus(`Lecture du catalogue en français… ${percent} %`);
+        }
+      }
+    }).catch((error) => {
+      catalogOcrWorkerPromise = null;
+      throw error;
+    });
+  }
+  return catalogOcrWorkerPromise;
+}
+
+function extractCatalogOffer(text) {
+  const lines = String(text || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const name = lines.map((line) => line
+    .replace(/\b\d{1,3}\s*€\s*\d{2}\b/g, " ")
+    .replace(/(?:€\s*\d{1,4}(?:[.,]\d{1,2})?|\d{1,4}(?:[.,]\d{1,2})?\s*(?:€|EUR|EUROS?))/gi, " ")
+    .replace(/\b\d+\s?%/g, " ")
+    .replace(/^\s*(?:catalogue|offre|promo(?:tion)?|prix|remise|nouveau|nouveauté)\b[:\s-]*/i, "")
+    .replace(/\s+/g, " ")
+    .trim())
+    .find((line) => /[A-Za-zÀ-ÖØ-öø-ÿ]{3}/.test(line));
+  const compactPriceMatch = String(text || "").match(/\b(\d{1,3})\s*€\s*(\d{2})\b/i);
+  const priceMatch = compactPriceMatch
+    ? null
+    : String(text || "").match(/(?:€\s*(\d{1,4}(?:[.,]\d{1,2})?)|(\d{1,4}(?:[.,]\d{1,2})?)\s*€|(\d{1,4}[.,]\d{1,2})\s*(?:EUR|EUROS?))/i);
+  const rawPrice = compactPriceMatch
+    ? `${compactPriceMatch[1]}.${compactPriceMatch[2]}`
+    : priceMatch && priceMatch.slice(1).find(Boolean);
+  const price = rawPrice ? Number(rawPrice.replace(",", ".")) : null;
+  return {
+    name: name ? name.replace(/^[^A-Za-zÀ-ÖØ-öø-ÿ0-9]+|[^A-Za-zÀ-ÖØ-öø-ÿ0-9]+$/g, "").slice(0, 120) : "",
+    price: Number.isFinite(price) && price >= 0 ? price : null
+  };
+}
+
+function setCatalogPhotoStatus(message) {
+  document.getElementById("catalog-photo-status").textContent = message;
+}
+
+function clearCatalogPhotoSelection(message = "") {
+  catalogPhotoGeneration += 1;
+  pendingCatalogPhoto = "";
+  document.getElementById("catalog-photo-preview").classList.add("hidden");
+  document.getElementById("catalog-photo-thumbnail").removeAttribute("src");
+  setCatalogPhotoStatus(message);
+}
+
+function showCatalogPhotoThumbnail(message) {
+  const image = document.getElementById("catalog-photo-thumbnail");
+  image.src = pendingCatalogPhoto;
+  document.getElementById("catalog-photo-preview").classList.remove("hidden");
+  setCatalogPhotoStatus(message);
+}
+
+async function processCatalogPhoto(file) {
+  if (!file) return;
+  if ((file.type && !file.type.startsWith("image/")) || !file.size) {
+    setCatalogPhotoStatus("Choisissez un fichier image valide.");
+    showToast("Le fichier choisi n’est pas une image valide.");
+    return;
+  }
+  if (file.size > 20 * 1024 * 1024) {
+    setCatalogPhotoStatus("La photo dépasse la limite de 20 Mo.");
+    showToast("Choisissez une image de moins de 20 Mo.");
+    return;
+  }
+  if (isCatalogPhotoProcessing) return;
+
+  const form = document.getElementById("shopping-form");
+  const itemInput = form.elements.namedItem("item");
+  const priceInput = form.elements.namedItem("price");
+  const originalItem = itemInput.value;
+  const originalPrice = priceInput.value;
+  const photoButtons = [
+    document.getElementById("take-catalog-photo"),
+    document.getElementById("import-catalog-photo")
+  ];
+  isCatalogPhotoProcessing = true;
+  photoButtons.forEach((button) => { button.disabled = true; });
+  clearCatalogPhotoSelection("Compression de la photo…");
+  const generation = catalogPhotoGeneration;
+  try {
+    const { thumbnail, ocrImage } = await compressCatalogPhoto(file);
+    if (generation !== catalogPhotoGeneration) return;
+    pendingCatalogPhoto = thumbnail;
+    showCatalogPhotoThumbnail("Miniature prête. Lecture de l’offre en français…");
+    try {
+      const worker = await getCatalogOcrWorker();
+      const result = await worker.recognize(ocrImage);
+      if (generation !== catalogPhotoGeneration) return;
+      const offer = extractCatalogOffer(result.data.text);
+      if (offer.name && itemInput.value === originalItem) itemInput.value = offer.name;
+      if (offer.price !== null && priceInput.value === originalPrice) priceInput.value = offer.price.toFixed(2);
+      const detected = [
+        offer.name ? "nom détecté" : "nom à compléter",
+        offer.price !== null ? `prix détecté pour ${currentStore}` : "prix à compléter"
+      ];
+      showCatalogPhotoThumbnail(`Photo prête (${detected.join(", ")}). Vérifiez les champs puis ajoutez l’article.`);
+    } catch (error) {
+      if (generation !== catalogPhotoGeneration) return;
+      console.error("La lecture OCR de l’offre a échoué.", error);
+      showCatalogPhotoThumbnail("Miniature prête, mais lecture automatique impossible. Complétez le nom et le prix manuellement.");
+      showToast("Lecture automatique indisponible. La photo reste prête à être jointe à l’article.");
+    }
+  } catch (error) {
+    if (generation !== catalogPhotoGeneration) return;
+    console.error("Impossible de compresser la photo du catalogue.", error);
+    setCatalogPhotoStatus(`Impossible de préparer la photo : ${String(error?.message || "vérifiez le fichier")}`);
+    showToast("La photo n’a pas pu être préparée. Vérifiez le format et la taille du fichier.");
+  } finally {
+    isCatalogPhotoProcessing = false;
+    photoButtons.forEach((button) => { button.disabled = false; });
+  }
+}
+
+function updateStorePrice(item, store, price) {
+  const previousRecords = JSON.parse(JSON.stringify(priceRecords));
+  const articleKey = getArticleKey(item);
+  let record = priceRecords.find((entry) => entry.articleKey === articleKey);
+  if (!record) {
+    if (price === null) return;
+    record = { articleKey, label: item.text, prices: [] };
+    priceRecords = [...priceRecords, record];
+  }
+  record.label = item.text;
+  const prices = Array.isArray(record.prices) ? [...record.prices] : [];
+  const index = prices.findIndex((entry) => entry.store === store);
+  if (price === null) {
+    if (index >= 0) prices.splice(index, 1);
+  } else {
+    const entry = { store, price, updatedAt: new Date().toISOString() };
+    if (index >= 0) prices[index] = entry;
+    else prices.push(entry);
+  }
+  record.prices = prices;
+  if (prices.length === 0) priceRecords = priceRecords.filter((entry) => entry.articleKey !== articleKey);
+  try {
+    savePriceRecordsLocal();
+  } catch (error) {
+    priceRecords = previousRecords;
+    throw error;
+  }
+  schedulePrivateShoppingSync();
+}
+
+function mergePriceRecordLists(remoteRecords, localRecords) {
+  const merged = new Map();
+  [...(Array.isArray(remoteRecords) ? remoteRecords : []), ...(Array.isArray(localRecords) ? localRecords : [])]
+    .forEach((incoming) => {
+      if (!incoming || typeof incoming.articleKey !== "string" || !Array.isArray(incoming.prices)) return;
+      let record = merged.get(incoming.articleKey);
+      if (!record) {
+        record = { articleKey: incoming.articleKey, label: String(incoming.label || ""), prices: [] };
+        merged.set(incoming.articleKey, record);
+      } else if (incoming.label) record.label = String(incoming.label);
+      incoming.prices.forEach((entry) => {
+        if (!entry || typeof entry.store !== "string") return;
+        const price = Number(entry.price);
+        if (!Number.isFinite(price) || price < 0) return;
+        const index = record.prices.findIndex((current) => current.store === entry.store);
+        const previous = index >= 0 ? record.prices[index] : null;
+        const incomingTime = Date.parse(entry.updatedAt || "") || 0;
+        const previousTime = previous ? Date.parse(previous.updatedAt || "") || 0 : -1;
+        if (!previous || incomingTime >= previousTime) {
+          const value = { store: entry.store, price, updatedAt: String(entry.updatedAt || "") };
+          if (index >= 0) record.prices[index] = value;
+          else record.prices.push(value);
+        }
+      });
+    });
+  return Array.from(merged.values());
+}
+
+function privateShoppingData() {
+  return {
+    currentStore,
+    customStores,
+    priceRecords,
+    updatedAt: new Date().toISOString()
+  };
+}
+
+async function savePrivateShoppingDataToCloud(uid) {
+  if (auth.currentUser?.uid !== uid) return;
+  const data = privateShoppingData();
+  const size = new TextEncoder().encode(JSON.stringify(data)).length;
+  if (size > 850 * 1024 || data.priceRecords.length > 500 || data.customStores.length > 50) {
+    throw new Error("Les données privées dépassent les limites de synchronisation.");
+  }
+  await setDoc(doc(db, "users", uid, "shoppingData", "current"), data);
+}
+
+function queuePrivateShoppingCloudWrite(uid) {
+  const write = privateShoppingWriteQueue.catch(() => {}).then(() => savePrivateShoppingDataToCloud(uid));
+  privateShoppingWriteQueue = write;
+  return write;
+}
+
+function setStoreSyncStatus(message, isError = false, isSuccess = false) {
+  const status = document.getElementById("store-sync-status");
+  status.textContent = message;
+  status.classList.toggle("sync-error", isError);
+  status.classList.toggle("sync-success", isSuccess);
+}
+
+function schedulePrivateShoppingSync() {
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    setStoreSyncStatus("Prix et magasins enregistrés sur cet appareil.");
+    return;
+  }
+  lastPrivateShoppingSyncUid = uid;
+  clearTimeout(privateShoppingSyncTimer);
+  privateShoppingSyncTimer = window.setTimeout(async () => {
+    if (auth.currentUser?.uid !== lastPrivateShoppingSyncUid) return;
+    try {
+      await queuePrivateShoppingCloudWrite(uid);
+      setStoreSyncStatus("Prix et magasins synchronisés avec Firebase.", false, true);
+    } catch (error) {
+      console.error("Impossible de synchroniser les prix et magasins avec Firebase.", error);
+      setStoreSyncStatus("Prix enregistrés localement ; synchronisation Firebase impossible.", true);
+      showToast("Données conservées localement, mais Firebase n’a pas pu les synchroniser.");
+    }
+  }, 650);
+}
+
+async function loadPrivateShoppingData(user) {
+  const generation = ++privateShoppingLoadGeneration;
+  try {
+    const snapshot = await getDoc(doc(db, "users", user.uid, "shoppingData", "current"));
+    if (generation !== privateShoppingLoadGeneration || auth.currentUser?.uid !== user.uid) return;
+    if (snapshot.exists()) {
+      const remote = snapshot.data();
+      const hasLocalSettings = Boolean(localStorage.getItem(SHOPPING_SETTINGS_KEY));
+      priceRecords = mergePriceRecordLists(remote.priceRecords, priceRecords);
+      const mergedStores = [];
+      [...(Array.isArray(remote.customStores) ? remote.customStores : []), ...customStores].forEach((store) => {
+        if (typeof store !== "string" || !store.trim()) return;
+        const name = store.trim();
+        const duplicate = [...DEFAULT_STORES, ...mergedStores]
+          .some((existing) => existing.toLocaleLowerCase("fr") === name.toLocaleLowerCase("fr"));
+        if (!duplicate) mergedStores.push(name);
+      });
+      customStores = mergedStores;
+      if (!hasLocalSettings && typeof remote.currentStore === "string"
+        && [...DEFAULT_STORES, ...customStores].includes(remote.currentStore)) {
+        currentStore = remote.currentStore;
+      }
+    }
+    savePriceRecordsLocal();
+    saveShoppingSettingsLocal();
+    renderStoreControls();
+    renderShopping();
+    await queuePrivateShoppingCloudWrite(user.uid);
+    if (generation === privateShoppingLoadGeneration && auth.currentUser?.uid === user.uid) {
+      setStoreSyncStatus("Prix et magasins synchronisés avec Firebase.", false, true);
+    }
+  } catch (error) {
+    console.error("Impossible de charger ou synchroniser les données privées de courses.", error);
+    if (generation === privateShoppingLoadGeneration) {
+      setStoreSyncStatus("Prix et magasins enregistrés localement ; Firebase est indisponible.", true);
+      showToast("Les données restent sur cet appareil ; synchronisation Firebase impossible.");
+    }
+  }
+}
+
+function initializeLegacyPrices() {
+  let changed = false;
+  shoppingItems.forEach((item) => {
+    const price = item.price === "" || item.price == null ? NaN : Number(item.price);
+    const articleKey = getArticleKey(item);
+    let record = priceRecords.find((entry) => entry.articleKey === articleKey);
+    if (!Number.isFinite(price) || price < 0 || getStorePrice(item, currentStore) !== null) return;
+    if (!record) {
+      record = { articleKey, label: item.text, prices: [] };
+      priceRecords.push(record);
+    }
+    record.prices = [...(Array.isArray(record.prices) ? record.prices : []), {
+      store: currentStore,
+      price,
+      updatedAt: new Date().toISOString()
+    }];
+    changed = true;
+  });
+  if (changed) savePriceRecordsLocal();
+}
+
+function initializeShoppingPackageDetails() {
+  let changed = false;
+  shoppingItems = shoppingItems.map((item) => {
+    const packageDetails = packageDetailsForText(item.text, item);
+    if (Object.entries(packageDetails).some(([key, value]) => item[key] !== value)) {
+      changed = true;
+      return { ...item, ...packageDetails };
+    }
+    return item;
+  });
+  if (changed) saveShopping();
+}
+
+function loadJsBarcode() {
+  if (window.JsBarcode) return Promise.resolve(window.JsBarcode);
+  if (loyaltyBarcodeLoadPromise) return loyaltyBarcodeLoadPromise;
+  loyaltyBarcodeLoadPromise = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = JS_BARCODE_URL;
+    script.async = true;
+    script.onload = () => {
+      if (window.JsBarcode) resolve(window.JsBarcode);
+      else {
+        loyaltyBarcodeLoadPromise = null;
+        reject(new Error("JsBarcode ne fournit pas son générateur de codes-barres."));
+      }
+    };
+    script.onerror = () => {
+      loyaltyBarcodeLoadPromise = null;
+      reject(new Error("JsBarcode n’a pas pu être téléchargé."));
+    };
+    document.head.appendChild(script);
+  });
+  return loyaltyBarcodeLoadPromise;
+}
+
+function renderLoyaltyCards() {
+  const list = document.getElementById("loyalty-cards-list");
+  if (!loyaltyCards.length) {
+    list.innerHTML = '<p class="loyalty-empty">Aucune carte enregistrée pour le moment.</p>';
+    return;
+  }
+  list.innerHTML = loyaltyCards.map((card) => `
+    <article class="loyalty-card">
+      <div class="loyalty-card-head">
+        <h3>${escapeHtml(card.store)}</h3>
+        <button class="remove-item" data-remove-loyalty-card="${escapeHtml(card.id)}" type="button" aria-label="Supprimer la carte ${escapeHtml(card.store)}">×</button>
+      </div>
+      <p class="loyalty-card-number">${escapeHtml(card.number)}</p>
+      <div class="loyalty-barcode-frame"><svg data-loyalty-barcode="${escapeHtml(card.id)}" role="img" aria-label="Code-barres de la carte ${escapeHtml(card.store)}"></svg></div>
+    </article>`).join("");
+  list.querySelectorAll("[data-remove-loyalty-card]").forEach((button) => button.addEventListener("click", () => {
+    const previousCards = loyaltyCards;
+    loyaltyCards = loyaltyCards.filter((card) => card.id !== button.dataset.removeLoyaltyCard);
+    try {
+      saveLoyaltyCardsLocal();
+      renderLoyaltyCards();
+    } catch (error) {
+      loyaltyCards = previousCards;
+    }
+  }));
+  if (!window.JsBarcode) {
+    const message = document.createElement("p");
+    message.className = "loyalty-empty";
+    message.textContent = "Codes-barres non affichés : vérifiez votre connexion pour charger JsBarcode.";
+    list.prepend(message);
+    return;
+  }
+  list.querySelectorAll("[data-loyalty-barcode]").forEach((svg) => {
+    const card = loyaltyCards.find((entry) => entry.id === svg.dataset.loyaltyBarcode);
+    if (!card) return;
+    try {
+      window.JsBarcode(svg, card.number, {
+        format: "CODE128",
+        lineColor: "#142018",
+        background: "#ffffff",
+        width: 2,
+        height: 94,
+        displayValue: true,
+        fontSize: 14,
+        margin: 8
+      });
+    } catch (error) {
+      console.error("Impossible de générer le code-barres d’une carte.", error);
+      const message = document.createElement("p");
+      message.className = "loyalty-barcode-error";
+      message.textContent = "Ce numéro ne peut pas être représenté en code-barres.";
+      svg.closest(".loyalty-barcode-frame").appendChild(message);
+    }
+  });
+}
+
+function setLoyaltyScannerStatus(message) {
+  document.getElementById("loyalty-scanner-status").textContent = message;
+}
+
+async function stopLoyaltyScanner() {
+  if (!loyaltyScanner || !isLoyaltyScannerRunning) return true;
+  try {
+    await loyaltyScanner.stop();
+    isLoyaltyScannerRunning = false;
+    return true;
+  } catch (error) {
+    console.error("Impossible d’arrêter le scanner des cartes.", error);
+    setLoyaltyScannerStatus("Impossible d’arrêter la caméra. Vérifiez les permissions du navigateur.");
+    showToast("La caméra n’a pas pu être arrêtée.");
+    return false;
+  }
+}
+
+async function handleLoyaltyBarcode(decodedText) {
+  if (loyaltyLookupPending) return;
+  loyaltyLookupPending = true;
+  try {
+    const stopped = await stopLoyaltyScanner();
+    if (!stopped) return;
+    const number = String(decodedText || "").replace(/\s/g, "").trim();
+    if (!number || number.length > 80 || /[^\x20-\x7E]/.test(number)) {
+      setLoyaltyScannerStatus("Numéro non pris en charge. Saisissez-le manuellement.");
+      showToast("Le numéro scanné n’est pas valide pour une carte.");
+      return;
+    }
+    document.getElementById("loyalty-card-number").value = number;
+    setLoyaltyScannerStatus("Numéro lu. Enregistrez la carte pour l’ajouter au porte-cartes.");
+  } finally {
+    loyaltyLookupPending = false;
+  }
+}
+
+async function startLoyaltyScanner() {
+  const panel = document.getElementById("loyalty-scanner-panel");
+  const button = document.getElementById("scan-loyalty-card");
+  panel.classList.remove("hidden");
+  if (!window.isSecureContext) {
+    setLoyaltyScannerStatus("La caméra nécessite une page HTTPS ou localhost.");
+    showToast("Le scan caméra nécessite une connexion HTTPS.");
+    return;
+  }
+  if (isProductScannerStarting || isLoyaltyScannerStarting) {
+    showToast("Un scanner caméra est déjà en cours de démarrage.");
+    return;
+  }
+  if (isProductScannerRunning && !await stopProductScanner()) return;
+  button.disabled = true;
+  isLoyaltyScannerStarting = true;
+  try {
+    const Html5Qrcode = await loadHtml5Qrcode();
+    if (!document.getElementById("loyalty-cards-dialog").open) return;
+    if (!loyaltyScanner) loyaltyScanner = new Html5Qrcode("loyalty-scanner-reader");
+    if (isLoyaltyScannerRunning) return;
+    setLoyaltyScannerStatus("Autorisez l’accès à la caméra pour scanner votre carte.");
+    await loyaltyScanner.start(
+      { facingMode: "environment" },
+      { fps: 10, qrbox: { width: 250, height: 150 } },
+      handleLoyaltyBarcode,
+      () => {}
+    );
+    isLoyaltyScannerRunning = true;
+    if (!document.getElementById("loyalty-cards-dialog").open) {
+      await stopLoyaltyScanner();
+      panel.classList.add("hidden");
+      return;
+    }
+    setLoyaltyScannerStatus("Caméra active. Placez le code-barres de la carte dans le cadre.");
+  } catch (error) {
+    console.error("Impossible de démarrer le scanner de carte.", error);
+    setLoyaltyScannerStatus(error?.name === "NotAllowedError"
+      ? "Accès caméra refusé. Autorisez-la dans les réglages du navigateur."
+      : `Caméra indisponible : ${String(error?.message || "vérifiez les permissions")}`);
+    showToast(error?.name === "NotAllowedError"
+      ? "Autorisez l’accès caméra dans les réglages du navigateur."
+      : "Impossible de démarrer le scan de carte. Vérifiez HTTPS et les permissions.");
+  } finally {
+    isLoyaltyScannerStarting = false;
+    button.disabled = false;
+  }
+}
+
+async function openLoyaltyCards() {
+  if (isProductScannerStarting || isLoyaltyScannerStarting) {
+    showToast("Attendez la fin du démarrage du scanner avant d’ouvrir le porte-cartes.");
+    return;
+  }
+  if (isProductScannerRunning) {
+    if (!await stopProductScanner()) return;
+    document.getElementById("product-scanner-panel").classList.add("hidden");
+  }
+  renderStoreControls();
+  const dialog = document.getElementById("loyalty-cards-dialog");
+  dialog.showModal();
+  try {
+    await loadJsBarcode();
+    renderLoyaltyCards();
+  } catch (error) {
+    console.error("Impossible de charger JsBarcode.", error);
+    document.getElementById("loyalty-cards-list").innerHTML = loyaltyCards.length
+      ? '<p class="loyalty-empty">Les cartes sont enregistrées, mais le code-barres ne peut pas être affiché. Vérifiez votre connexion.</p>'
+      : '<p class="loyalty-empty">Enregistrez une carte. JsBarcode est nécessaire pour afficher son code-barres.</p>';
+    showToast("JsBarcode est indisponible. Réessayez lorsque vous serez connecté.");
+  }
+}
+
 function renderShopping() {
   const list = document.getElementById("shopping-list");
   const groupedItems = SHOPPING_AISLES.map((aisle) => ({
@@ -1430,13 +2229,32 @@ function renderShopping() {
   })).filter((group) => group.items.length);
   list.innerHTML = groupedItems.map(({ aisle, items }) => `
     <li class="shopping-aisle-heading">${aisle}</li>
-    ${items.map((item) => `
-      <li class="shopping-item${item.checked ? " checked" : ""}">
-        <input type="checkbox" data-toggle-item="${escapeHtml(item.id)}" ${item.checked ? "checked" : ""} aria-label="Cocher ${escapeHtml(item.text)}">
-        <span>${escapeHtml(item.text)}</span>
-        <input class="shopping-item-price" data-item-price="${escapeHtml(item.id)}" type="number" min="0" step="0.01" inputmode="decimal" value="${item.price === "" || item.price == null ? "" : escapeHtml(item.price)}" placeholder="€" aria-label="Prix en euros pour ${escapeHtml(item.text)}">
-        <button class="remove-item" data-remove-item="${escapeHtml(item.id)}" aria-label="Supprimer ${escapeHtml(item.text)}">×</button>
-      </li>`).join("")}`).join("");
+    ${items.map((item) => {
+      const currentPrice = getStorePrice(item);
+      const photo = getShoppingPhoto(item);
+      const packageQuantity = Number(item.packageQuantity);
+      const packageQuantityValue = Number.isFinite(packageQuantity) && packageQuantity > 0 ? packageQuantity : "";
+      const packageUnit = PACKAGE_UNITS.includes(item.packageUnit) ? item.packageUnit : "";
+      const packaging = PACKAGE_TYPES.includes(item.packaging) ? item.packaging : "";
+      return `
+        <li class="shopping-item${item.checked ? " checked" : ""}">
+          <input type="checkbox" data-toggle-item="${escapeHtml(item.id)}" ${item.checked ? "checked" : ""} aria-label="Cocher ${escapeHtml(item.text)}">
+          <div class="shopping-item-info">
+            <div class="shopping-item-title">${photo ? `<img class="shopping-item-photo" src="${photo}" alt="Photo de ${escapeHtml(item.text)}" width="56" height="56" loading="lazy">` : ""}<span>${escapeHtml(item.text)}</span></div>
+            <div class="shopping-item-specs">
+              <label class="shopping-item-detail">Poids / volume
+                <span class="shopping-item-quantity-controls"><input data-item-package-quantity="${escapeHtml(item.id)}" type="number" min="0.001" step="any" inputmode="decimal" value="${escapeHtml(packageQuantityValue)}" aria-label="Poids ou volume de ${escapeHtml(item.text)}"><select data-item-package-unit="${escapeHtml(item.id)}" aria-label="Unité de poids ou volume pour ${escapeHtml(item.text)}"><option value="">Unité</option>${PACKAGE_UNITS.map((unit) => `<option value="${unit}" ${unit === packageUnit ? "selected" : ""}>${unit}</option>`).join("")}</select></span>
+              </label>
+              <label class="shopping-item-detail">Conditionnement
+                <select data-item-packaging="${escapeHtml(item.id)}" aria-label="Conditionnement de ${escapeHtml(item.text)}"><option value="">Non précisé</option>${PACKAGE_TYPES.map((type) => `<option value="${type}" ${type === packaging ? "selected" : ""}>${type}</option>`).join("")}</select>
+              </label>
+            </div>
+            ${getArticlePriceComparison(item)}
+          </div>
+          <label class="shopping-item-price-field"><input class="shopping-item-price" data-item-price="${escapeHtml(item.id)}" type="number" min="0" step="0.01" inputmode="decimal" value="${currentPrice === null ? "" : escapeHtml(currentPrice)}" aria-label="Prix en euros chez ${escapeHtml(currentStore)} pour ${escapeHtml(item.text)}"><span>€</span></label>
+          <button class="remove-item" data-remove-item="${escapeHtml(item.id)}" aria-label="Supprimer ${escapeHtml(item.text)}">×</button>
+        </li>`;
+    }).join("")}`).join("");
   list.querySelectorAll("[data-toggle-item]").forEach((input) => input.addEventListener("change", () => {
     const item = shoppingItems.find((entry) => entry.id === input.dataset.toggleItem);
     if (item) item.checked = input.checked;
@@ -1451,15 +2269,52 @@ function renderShopping() {
   list.querySelectorAll("[data-item-price]").forEach((input) => input.addEventListener("input", () => {
     const item = shoppingItems.find((entry) => entry.id === input.dataset.itemPrice);
     if (!item) return;
-    const previousPrice = item.price;
-    item.price = input.value === "" ? "" : Number(input.value);
-    try {
-      saveShopping();
-    } catch (error) {
-      item.price = previousPrice;
-      input.value = previousPrice == null || previousPrice === "" ? "" : String(previousPrice);
+    const previousPrice = getStorePrice(item);
+    const price = input.value === "" ? null : Number(input.value);
+    if (price !== null && (!Number.isFinite(price) || price < 0)) {
+      input.value = previousPrice === null ? "" : String(previousPrice);
+      return;
     }
+    try {
+      updateStorePrice(item, currentStore, price);
+    } catch (error) {
+      input.value = previousPrice === null ? "" : String(previousPrice);
+    }
+    const comparison = input.closest(".shopping-item").querySelector("[data-price-comparison]");
+    if (comparison) comparison.outerHTML = getArticlePriceComparison(item);
     updateShoppingTotal();
+  }));
+  list.querySelectorAll("[data-item-package-quantity]").forEach((input) => input.addEventListener("change", () => {
+    const item = shoppingItems.find((entry) => entry.id === input.dataset.itemPackageQuantity);
+    if (!item) return;
+    const rawQuantity = input.value.trim();
+    const packageQuantity = rawQuantity ? Number(rawQuantity) : "";
+    if (rawQuantity && (!Number.isFinite(packageQuantity) || packageQuantity <= 0)) {
+      showToast("Indiquez un poids ou un volume supérieur à zéro.");
+      renderShopping();
+      return;
+    }
+    updateShoppingItemDetails(item, {
+      packageQuantity,
+      packageSource: "manual"
+    }, input);
+  }));
+  list.querySelectorAll("[data-item-package-unit]").forEach((select) => select.addEventListener("change", () => {
+    const item = shoppingItems.find((entry) => entry.id === select.dataset.itemPackageUnit);
+    if (!item) return;
+    const packageUnit = select.value;
+    if (packageUnit && !PACKAGE_UNITS.includes(packageUnit)) return;
+    updateShoppingItemDetails(item, {
+      packageUnit,
+      packageSource: "manual"
+    }, select);
+  }));
+  list.querySelectorAll("[data-item-packaging]").forEach((select) => select.addEventListener("change", () => {
+    const item = shoppingItems.find((entry) => entry.id === select.dataset.itemPackaging);
+    if (!item) return;
+    const packaging = select.value;
+    if (packaging && !PACKAGE_TYPES.includes(packaging)) return;
+    updateShoppingItemDetails(item, { packaging }, select);
   }));
   const checkedCount = shoppingItems.filter((item) => item.checked).length;
   document.getElementById("shopping-count").textContent = shoppingItems.filter((item) => !item.checked).length;
@@ -1469,6 +2324,52 @@ function renderShopping() {
   document.getElementById("shopping-empty").classList.toggle("hidden", shoppingItems.length !== 0);
   list.classList.toggle("hidden", shoppingItems.length === 0);
   updateShoppingTotal();
+}
+
+function applyOpenFoodFactsPackage(item, product) {
+  let changed = false;
+  if (!getPackageMeasure(item)) {
+    const packageInfo = openFoodFactsPackage(product);
+    if (packageInfo) {
+      item.packageQuantity = packageInfo.packageQuantity;
+      item.packageUnit = packageInfo.packageUnit;
+      item.packageSource = "openfoodfacts";
+      changed = true;
+    }
+  }
+  if (!PACKAGE_TYPES.includes(item.packaging)) {
+    const packaging = openFoodFactsPackaging(product);
+    if (packaging) {
+      item.packaging = packaging;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+async function fetchOpenFoodFactsProduct(barcode) {
+  const fields = "product_name,product_name_fr,generic_name_fr,brands,categories_tags,quantity,product_quantity,product_quantity_unit,packaging,packaging_tags";
+  const response = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(barcode)}.json?fields=${fields}`);
+  if (!response.ok) throw new Error(`Open Food Facts a répondu ${response.status}.`);
+  const result = await response.json();
+  return result.status === 1 && result.product ? result.product : null;
+}
+
+function updateShoppingItemDetails(item, changes, control) {
+  const previous = {};
+  Object.keys(changes).forEach((key) => { previous[key] = item[key]; });
+  Object.assign(item, changes);
+  try {
+    saveShopping();
+  } catch (error) {
+    Object.assign(item, previous);
+    renderShopping();
+    return false;
+  }
+  const comparison = control.closest(".shopping-item").querySelector("[data-price-comparison]");
+  if (comparison) comparison.outerHTML = getArticlePriceComparison(item);
+  updateShoppingTotal();
+  return true;
 }
 
 function setProductScannerStatus(message) {
@@ -1489,25 +2390,68 @@ async function stopProductScanner() {
   }
 }
 
-async function lookupScannedProduct(barcode) {
-  if (shoppingItems.some((item) => item.barcode === barcode)) {
-    setProductScannerStatus("Cet article est déjà dans votre liste.");
-    showToast("Cet article est déjà dans la liste de courses.");
-    return false;
+async function lookupScannedProduct(barcode, initialPrice = null, photo = "") {
+  const existingItem = shoppingItems.find((item) => item.barcode === barcode);
+  if (existingItem) {
+    const updatedItem = { ...existingItem };
+    if (photo && !getShoppingPhoto(updatedItem)) updatedItem.photo = photo;
+    let packageLookupFailed = false;
+    if (!getPackageMeasure(updatedItem) || !PACKAGE_TYPES.includes(updatedItem.packaging)) {
+      try {
+        const product = await fetchOpenFoodFactsProduct(barcode);
+        if (product) {
+          applyOpenFoodFactsPackage(updatedItem, product);
+          packageLookupFailed = !getPackageMeasure(updatedItem) || !PACKAGE_TYPES.includes(updatedItem.packaging);
+        } else packageLookupFailed = true;
+      } catch (error) {
+        console.error("Impossible de récupérer le poids et le conditionnement Open Food Facts.", error);
+        packageLookupFailed = true;
+      }
+    }
+    if (JSON.stringify(updatedItem) !== JSON.stringify(existingItem)) {
+      const previousShoppingItems = shoppingItems;
+      shoppingItems = shoppingItems.map((item) => item.id === existingItem.id ? updatedItem : item);
+      try {
+        saveShopping();
+      } catch {
+        shoppingItems = previousShoppingItems;
+        setProductScannerStatus("Article déjà présent, mais ses informations n’ont pas pu être enregistrées.");
+        return false;
+      }
+      renderShopping();
+    }
+    if (initialPrice !== null) {
+      try {
+        updateStorePrice(existingItem, currentStore, initialPrice);
+      } catch (error) {
+        console.error("Impossible d’enregistrer le prix de l’article scanné.", error);
+        setProductScannerStatus("Article déjà présent, mais son prix n’a pas pu être enregistré.");
+        return false;
+      }
+    }
+    renderShopping();
+    setProductScannerStatus(packageLookupFailed
+      ? "Article déjà présent ; poids ou conditionnement introuvable dans Open Food Facts."
+      : "Cet article est déjà dans votre liste.");
+    if (packageLookupFailed) {
+      showToast("Article déjà présent. Open Food Facts n’a pas fourni toutes les données d’emballage.");
+    } else {
+      showToast(initialPrice === null
+        ? "Cet article est déjà dans la liste de courses."
+        : `Prix mis à jour chez ${currentStore}.`);
+    }
+    return true;
   }
 
-  const url = `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(barcode)}.json?fields=product_name,product_name_fr,generic_name_fr,brands,categories_tags`;
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Open Food Facts a répondu ${response.status}.`);
-  const result = await response.json();
-  const product = result.product;
+  const product = await fetchOpenFoodFactsProduct(barcode);
   const title = String(product?.product_name_fr || product?.product_name || product?.generic_name_fr || "").trim();
-  if (result.status !== 1 || !title) {
+  if (!product || !title) {
     setProductScannerStatus("Produit introuvable dans Open Food Facts. Ajoutez-le manuellement.");
     showToast("Produit introuvable dans Open Food Facts. Vous pouvez l’ajouter manuellement.");
     return false;
   }
 
+  const packageInfo = openFoodFactsPackage(product);
   const brand = String(product.brands || "").split(",")[0].trim();
   const text = brand && !title.toLocaleLowerCase("fr").includes(brand.toLocaleLowerCase("fr"))
     ? `${title} — ${brand}`
@@ -1519,7 +2463,12 @@ async function lookupScannedProduct(barcode) {
     checked: false,
     price: "",
     barcode,
-    aisle: shoppingAisle(`${text} ${Array.isArray(product.categories_tags) ? product.categories_tags.join(" ") : ""}`)
+    aisle: shoppingAisle(`${text} ${Array.isArray(product.categories_tags) ? product.categories_tags.join(" ") : ""}`),
+    packageQuantity: packageInfo ? packageInfo.packageQuantity : "",
+    packageUnit: packageInfo ? packageInfo.packageUnit : "",
+    packageSource: packageInfo ? "openfoodfacts" : "",
+    packaging: openFoodFactsPackaging(product),
+    ...(photo ? { photo } : {})
   }];
   try {
     saveShopping();
@@ -1527,6 +2476,15 @@ async function lookupScannedProduct(barcode) {
     shoppingItems = previousShoppingItems;
     setProductScannerStatus("Produit reconnu, mais impossible de l’enregistrer dans la liste.");
     return false;
+  }
+  if (initialPrice !== null) {
+    try {
+      updateStorePrice(shoppingItems[shoppingItems.length - 1], currentStore, initialPrice);
+    } catch (error) {
+      console.error("Impossible d’enregistrer le prix de l’article reconnu.", error);
+      setProductScannerStatus("Article ajouté, mais son prix n’a pas pu être enregistré.");
+      return true;
+    }
   }
   renderShopping();
   setProductScannerStatus(`${text} ajouté à la liste. Renseignez son prix en euros.`);
@@ -1550,7 +2508,12 @@ async function handleScannedBarcode(decodedText) {
   }
   setProductScannerStatus("Code détecté. Recherche dans Open Food Facts…");
   try {
-    await lookupScannedProduct(barcode);
+    const photo = pendingCatalogPhoto;
+    const added = await lookupScannedProduct(barcode, null, photo);
+    if (added && photo) {
+      document.getElementById("shopping-form").reset();
+      clearCatalogPhotoSelection("Photo jointe à l’article.");
+    }
   } catch (error) {
     console.error("La recherche du produit dans Open Food Facts a échoué.", error);
     setProductScannerStatus("Recherche indisponible. Vérifiez votre connexion puis réessayez.");
@@ -1584,6 +2547,10 @@ function loadHtml5Qrcode() {
 }
 
 async function startProductScanner() {
+  if (isCatalogPhotoProcessing) {
+    showToast("Attendez la fin de la lecture de la photo avant de scanner un article.");
+    return;
+  }
   const panel = document.getElementById("product-scanner-panel");
   const button = document.getElementById("start-product-scan");
   panel.classList.remove("hidden");
@@ -1594,9 +2561,20 @@ async function startProductScanner() {
     button.disabled = false;
     return;
   }
+  if (isProductScannerStarting || isLoyaltyScannerStarting) {
+    button.disabled = false;
+    showToast("Un scanner caméra est déjà en cours de démarrage.");
+    return;
+  }
+  if (isLoyaltyScannerRunning && !await stopLoyaltyScanner()) {
+    button.disabled = false;
+    return;
+  }
+  isProductScannerStarting = true;
   try {
     const Html5Qrcode = await loadHtml5Qrcode();
-    if (!document.getElementById("view-shopping").classList.contains("active")) return;
+    if (!document.getElementById("view-shopping").classList.contains("active")
+      || document.getElementById("loyalty-cards-dialog").open) return;
     if (!html5QrCode) html5QrCode = new Html5Qrcode("product-scanner-reader");
     if (isProductScannerRunning) return;
     setProductScannerStatus("Autorisez l’accès à la caméra pour scanner un code-barres.");
@@ -1607,7 +2585,8 @@ async function startProductScanner() {
       () => {}
     );
     isProductScannerRunning = true;
-    if (!document.getElementById("view-shopping").classList.contains("active")) {
+    if (!document.getElementById("view-shopping").classList.contains("active")
+      || document.getElementById("loyalty-cards-dialog").open) {
       await stopProductScanner();
       panel.classList.add("hidden");
       return;
@@ -1627,14 +2606,13 @@ async function startProductScanner() {
         ? "La bibliothèque de scan est indisponible. Réessayez plus tard."
         : "Impossible de démarrer la caméra. Vérifiez HTTPS et les permissions.");
   } finally {
+    isProductScannerStarting = false;
     button.disabled = false;
   }
 }
 
 function getShoppingItemPrice(item) {
-  if (item.price === "" || item.price == null) return null;
-  const price = Number(String(item.price).replace(",", "."));
-  return Number.isFinite(price) && price >= 0 ? price : null;
+  return getStorePrice(item);
 }
 
 function updateShoppingTotal() {
@@ -1644,9 +2622,10 @@ function updateShoppingTotal() {
     style: "currency",
     currency: "EUR"
   }).format(total);
+  document.getElementById("shopping-total-label").textContent = `Total estimé · ${currentStore}`;
   const itemCount = shoppingItems.length;
   const note = prices.length
-    ? `Prix renseigné pour ${prices.length} article${prices.length > 1 ? "s" : ""} sur ${itemCount}.`
+    ? `Prix renseigné pour ${prices.length} article${prices.length > 1 ? "s" : ""} sur ${itemCount} chez ${currentStore}.`
     : itemCount
       ? "Renseignez le prix de vos articles pour estimer le panier."
       : "Ajoutez les prix pour estimer le montant avant la caisse.";
@@ -1828,23 +2807,190 @@ document.getElementById("import-form").addEventListener("submit", async (event) 
     : "Recette importée dans le carnet partagé !");
 });
 
-document.getElementById("shopping-form").addEventListener("submit", (event) => {
+document.getElementById("toggle-catalog-photo").addEventListener("click", (event) => {
+  const panel = document.getElementById("catalog-photo-panel");
+  const expanded = event.currentTarget.getAttribute("aria-expanded") === "true";
+  panel.classList.toggle("hidden", expanded);
+  event.currentTarget.setAttribute("aria-expanded", String(!expanded));
+  if (!expanded) document.getElementById("take-catalog-photo").focus();
+});
+document.getElementById("take-catalog-photo").addEventListener("click", () => {
+  if (!isCatalogPhotoProcessing) document.getElementById("catalog-camera-input").click();
+});
+document.getElementById("import-catalog-photo").addEventListener("click", () => {
+  if (!isCatalogPhotoProcessing) document.getElementById("catalog-import-input").click();
+});
+["catalog-camera-input", "catalog-import-input"].forEach((inputId) => {
+  document.getElementById(inputId).addEventListener("change", (event) => {
+    const input = event.currentTarget;
+    const file = input.files && input.files[0];
+    input.value = "";
+    if (file) processCatalogPhoto(file);
+  });
+});
+document.getElementById("remove-catalog-photo").addEventListener("click", () => {
+  clearCatalogPhotoSelection("Photo retirée. Le nom et le prix déjà détectés sont conservés.");
+});
+
+document.getElementById("shopping-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const data = new FormData(event.currentTarget);
+  if (isCatalogPhotoProcessing) {
+    showToast("Attendez la fin de la lecture de la photo avant d’ajouter l’article.");
+    return;
+  }
+  const form = event.currentTarget;
+  const data = new FormData(form);
   const text = String(data.get("item")).trim();
-  if (!text) return;
+  const barcode = String(data.get("barcode") || "").trim();
   const rawPrice = String(data.get("price") || "").trim();
   const price = rawPrice ? Number(rawPrice.replace(",", ".")) : "";
   if (rawPrice && (!Number.isFinite(price) || price < 0)) {
     showToast("Indiquez un prix valide, égal ou supérieur à 0 €.");
     return;
   }
-  shoppingItems.push({ id: crypto.randomUUID(), text, checked: false, price });
-  saveShopping();
-  event.currentTarget.reset();
+  if (barcode && !/^\d{8,14}$/.test(barcode)) {
+    showToast("Saisissez un code-barres EAN/UPC de 8 à 14 chiffres.");
+    return;
+  }
+  if (!text && !barcode) {
+    showToast("Saisissez un article ou son code-barres.");
+    return;
+  }
+  if (!text && barcode) {
+    try {
+      const photo = pendingCatalogPhoto;
+      const added = await lookupScannedProduct(barcode, price === "" ? null : price, photo);
+      if (added) {
+        form.reset();
+        if (photo) clearCatalogPhotoSelection("Photo jointe à l’article.");
+      }
+    } catch (error) {
+      console.error("La recherche du code-barres a échoué.", error);
+      showToast("Open Food Facts est indisponible. Saisissez le nom de l’article manuellement.");
+    }
+    return;
+  }
+
+  const previousShoppingItems = shoppingItems;
+  const photo = pendingCatalogPhoto;
+  const packageInfo = parsePackageQuantity(text);
+  const item = {
+    id: crypto.randomUUID(),
+    text,
+    checked: false,
+    price: "",
+    barcode,
+    packageQuantity: packageInfo ? packageInfo.packageQuantity : "",
+    packageUnit: packageInfo ? packageInfo.packageUnit : "",
+    packageSource: packageInfo ? "manual" : "",
+    packaging: "",
+    ...(photo ? { photo } : {})
+  };
+  shoppingItems = [...shoppingItems, item];
+  try {
+    saveShopping();
+  } catch (error) {
+    shoppingItems = previousShoppingItems;
+    return;
+  }
+  if (price !== "") {
+    try {
+      updateStorePrice(item, currentStore, price);
+    } catch (error) {
+      console.error("Impossible d’enregistrer le prix de l’article.", error);
+    }
+  }
+  form.reset();
+  if (photo) clearCatalogPhotoSelection("Photo jointe à l’article.");
   renderShopping();
 });
 
+document.getElementById("shopping-store").addEventListener("change", () => {
+  const previousStore = currentStore;
+  currentStore = document.getElementById("shopping-store").value;
+  try {
+    saveShoppingSettingsLocal();
+  } catch (error) {
+    currentStore = previousStore;
+    renderStoreControls();
+  }
+  renderShopping();
+  schedulePrivateShoppingSync();
+});
+
+document.getElementById("add-store-toggle").addEventListener("click", () => {
+  const form = document.getElementById("custom-store-form");
+  form.classList.toggle("hidden");
+  if (!form.classList.contains("hidden")) form.elements.namedItem("storeName").focus();
+});
+document.getElementById("cancel-add-store").addEventListener("click", () => {
+  document.getElementById("custom-store-form").classList.add("hidden");
+});
+document.getElementById("custom-store-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const name = String(new FormData(event.currentTarget).get("storeName") || "").trim();
+  if (!name) return;
+  const duplicate = getStoreNames().some((store) => store.toLocaleLowerCase("fr") === name.toLocaleLowerCase("fr"));
+  if (duplicate) {
+    showToast("Ce magasin existe déjà dans la liste.");
+    return;
+  }
+  const previousStores = customStores;
+  const previousStore = currentStore;
+  customStores = [...customStores, name];
+  currentStore = name;
+  try {
+    saveShoppingSettingsLocal();
+  } catch (error) {
+    customStores = previousStores;
+    currentStore = previousStore;
+    return;
+  }
+  event.currentTarget.reset();
+  event.currentTarget.classList.add("hidden");
+  renderStoreControls();
+  renderShopping();
+  schedulePrivateShoppingSync();
+});
+
+document.getElementById("open-loyalty-cards").addEventListener("click", openLoyaltyCards);
+document.getElementById("loyalty-dialog-close").addEventListener("click", () => {
+  document.getElementById("loyalty-cards-dialog").close();
+});
+document.getElementById("loyalty-cards-dialog").addEventListener("close", async () => {
+  await stopLoyaltyScanner();
+  document.getElementById("loyalty-scanner-panel").classList.add("hidden");
+});
+document.getElementById("scan-loyalty-card").addEventListener("click", startLoyaltyScanner);
+document.getElementById("stop-loyalty-scan").addEventListener("click", async () => {
+  const stopped = await stopLoyaltyScanner();
+  if (stopped) document.getElementById("loyalty-scanner-panel").classList.add("hidden");
+});
+document.getElementById("loyalty-card-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const data = new FormData(event.currentTarget);
+  const store = String(data.get("store") || "").trim();
+  const number = String(data.get("number") || "").replace(/\s/g, "").trim();
+  if (!store || !number || number.length > 80 || /[^\x20-\x7E]/.test(number)) {
+    showToast("Saisissez une enseigne et un numéro de carte valide.");
+    return;
+  }
+  if (loyaltyCards.some((card) => card.store === store && card.number === number)) {
+    showToast("Cette carte est déjà enregistrée.");
+    return;
+  }
+  const previousCards = loyaltyCards;
+  loyaltyCards = [...loyaltyCards, { id: crypto.randomUUID(), store, number }];
+  try {
+    saveLoyaltyCardsLocal();
+  } catch (error) {
+    loyaltyCards = previousCards;
+    return;
+  }
+  document.getElementById("loyalty-card-number").value = "";
+  renderLoyaltyCards();
+  showToast("Carte de fidélité enregistrée sur cet appareil.");
+});
 document.getElementById("start-product-scan").addEventListener("click", startProductScanner);
 document.getElementById("stop-product-scan").addEventListener("click", async () => {
   const stopped = await stopProductScanner();
@@ -1940,6 +3086,13 @@ onAuthStateChanged(auth, (user) => {
   const wasOwner = isOwner;
   isOwner = isOwnerEmail(user?.email);
   updateOwnerControls();
+  if (user) {
+    loadPrivateShoppingData(user);
+  } else {
+    privateShoppingLoadGeneration += 1;
+    clearTimeout(privateShoppingSyncTimer);
+    setStoreSyncStatus("Prix et magasins enregistrés sur cet appareil.");
+  }
   if (wasOwner !== isOwner && activeRecipeId) {
     const activeRecipe = recipes.find((item) => item.id === activeRecipeId);
     if (activeRecipe) refreshActiveRecipe(activeRecipe);
@@ -1947,6 +3100,9 @@ onAuthStateChanged(auth, (user) => {
 });
 startRecipeSync();
 
+renderStoreControls();
+initializeLegacyPrices();
+initializeShoppingPackageDetails();
 renderRecipes();
 renderPlanning();
 renderShopping();
