@@ -41,10 +41,13 @@ const LOYALTY_CARDS_KEY = "le-carnet-cartes-fidelite-v1";
 const HTML5_QR_CODE_URL = "https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js";
 const JS_BARCODE_URL = "https://cdn.jsdelivr.net/npm/jsbarcode@3.12.1/dist/JsBarcode.all.min.js";
 const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
+const PDF_JS_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js";
+const PDF_JS_WORKER_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
 const CATALOG_PHOTO_MAX_DATA_LENGTH = 350_000;
 const WEEK_DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
+const WEEK_DAY_ABBREVIATIONS = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
 const MEALS = [{ id: "midi", label: "Midi" }, { id: "soir", label: "Soir" }];
-const DEFAULT_STORES = ["Leclerc", "Carrefour", "Run Market", "Super U Leader Price", "Score", "Inter Marché", "Autre"];
+const DEFAULT_STORES = ["Leclerc", "Carrefour", "Run Market", "Super U", "Leader Price", "Score", "Inter Marché", "Autre"];
 const SHOPPING_AISLES = ["Fruits & légumes", "Boucherie & poissonnerie", "Produits frais", "Boulangerie", "Surgelés", "Boissons", "Épicerie", "Autres"];
 const PACKAGE_UNITS = ["g", "kg", "ml", "L"];
 const PACKAGE_TYPES = ["Vrac", "Sachet", "Sous vide", "Barquette", "Lot"];
@@ -92,6 +95,7 @@ const starterRecipes = [
 let recipes = loadJson(STORAGE_KEY, null);
 let shoppingItems = loadJson(SHOPPING_KEY, []);
 let weeklyPlan = loadJson(WEEKLY_PLAN_KEY, {});
+let selectedPlanningDay = WEEK_DAYS[0];
 let shoppingSettings = loadJson(SHOPPING_SETTINGS_KEY, {});
 if (!shoppingSettings || typeof shoppingSettings !== "object" || Array.isArray(shoppingSettings)) shoppingSettings = {};
 let customStores = Array.isArray(shoppingSettings.customStores)
@@ -125,6 +129,15 @@ let catalogPhotoGeneration = 0;
 let isCatalogPhotoProcessing = false;
 let tesseractLoadPromise = null;
 let catalogOcrWorkerPromise = null;
+let pdfJsLoadPromise = null;
+let catalogPdfDocument = null;
+let catalogPdfLoadingTask = null;
+let catalogPdfRenderTask = null;
+let catalogPdfPage = 1;
+let catalogPdfGeneration = 0;
+let catalogPdfRenderGeneration = 0;
+let isCatalogPdfLoading = false;
+let isCatalogPdfRendering = false;
 let privateShoppingLoadGeneration = 0;
 let privateShoppingSyncTimer = 0;
 let lastPrivateShoppingSyncUid = "";
@@ -146,6 +159,7 @@ customStores = customStores.filter((store) => {
   knownStoreNames.add(key);
   return true;
 });
+if (currentStore === "Super U Leader Price") currentStore = "Super U";
 if (![...DEFAULT_STORES, ...customStores].includes(currentStore)) currentStore = DEFAULT_STORES[0];
 let localRecipesForInitialSync = JSON.parse(JSON.stringify(recipes));
 
@@ -1418,8 +1432,13 @@ function updatePlanningSlot(slotId, slot) {
 function renderPlanning() {
   const container = document.getElementById("weekly-plan");
   if (!container) return;
+  const dayTabs = document.getElementById("planning-day-tabs");
+  dayTabs.innerHTML = WEEK_DAYS.map((day, index) => `
+    <button class="planning-day-tab" type="button" data-planning-day="${day}" aria-pressed="${day === selectedPlanningDay}">
+      ${WEEK_DAY_ABBREVIATIONS[index]}
+    </button>`).join("");
   container.innerHTML = WEEK_DAYS.map((day) => `
-    <section class="plan-day" aria-label="${day}">
+    <section class="plan-day" data-planning-day="${day}" aria-label="${day}">
       <h3>${day}</h3>
       ${MEALS.map((meal) => {
         const slotId = `${day}-${meal.id}`;
@@ -1444,6 +1463,19 @@ function renderPlanning() {
           </div>`;
       }).join("")}
     </section>`).join("");
+  updatePlanningDaySelection();
+}
+
+function updatePlanningDaySelection() {
+  const selectedDay = WEEK_DAYS.includes(selectedPlanningDay) ? selectedPlanningDay : WEEK_DAYS[0];
+  document.querySelectorAll("#planning-day-tabs [data-planning-day]").forEach((button) => {
+    const isSelected = button.dataset.planningDay === selectedDay;
+    button.setAttribute("aria-pressed", String(isSelected));
+    button.classList.toggle("is-active", isSelected);
+  });
+  document.querySelectorAll("#weekly-plan .plan-day").forEach((dayPanel) => {
+    dayPanel.classList.toggle("is-active", dayPanel.dataset.planningDay === selectedDay);
+  });
 }
 
 function copyShoppingList() {
@@ -1725,6 +1757,231 @@ function loadTesseract() {
   return tesseractLoadPromise;
 }
 
+function loadPdfJs() {
+  if (window.pdfjsLib) {
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDF_JS_WORKER_URL;
+    return Promise.resolve(window.pdfjsLib);
+  }
+  if (pdfJsLoadPromise) return pdfJsLoadPromise;
+  pdfJsLoadPromise = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = PDF_JS_URL;
+    script.async = true;
+    script.onload = () => {
+      if (window.pdfjsLib) {
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDF_JS_WORKER_URL;
+        resolve(window.pdfjsLib);
+      } else {
+        pdfJsLoadPromise = null;
+        reject(new Error("PDF.js n’a pas fourni son lecteur."));
+      }
+    };
+    script.onerror = () => {
+      pdfJsLoadPromise = null;
+      reject(new Error("PDF.js n’a pas pu être téléchargé."));
+    };
+    document.head.appendChild(script);
+  });
+  return pdfJsLoadPromise;
+}
+
+function updateCatalogPdfControls() {
+  const hasPdf = Boolean(catalogPdfDocument);
+  document.getElementById("catalog-pdf-previous").disabled = !hasPdf
+    || catalogPdfPage <= 1
+    || isCatalogPdfRendering;
+  document.getElementById("catalog-pdf-next").disabled = !hasPdf
+    || catalogPdfPage >= (catalogPdfDocument?.numPages || 1)
+    || isCatalogPdfRendering;
+  document.getElementById("add-catalog-pdf-page").disabled = !hasPdf
+    || isCatalogPdfRendering
+    || isCatalogPhotoProcessing;
+  document.getElementById("select-catalog-file").disabled = isCatalogPdfLoading
+    || isCatalogPdfRendering
+    || isCatalogPhotoProcessing;
+}
+
+async function cancelCatalogPdfRender() {
+  const renderTask = catalogPdfRenderTask;
+  if (!renderTask) return;
+  catalogPdfRenderTask = null;
+  try {
+    renderTask.cancel();
+    await renderTask.promise;
+  } catch (error) {
+    if (error?.name !== "RenderingCancelledException") throw error;
+  }
+}
+
+async function closeCatalogPdf() {
+  catalogPdfGeneration += 1;
+  catalogPdfRenderGeneration += 1;
+  isCatalogPdfLoading = false;
+  try {
+    await cancelCatalogPdfRender();
+  } catch (error) {
+    console.error("Impossible d’arrêter le rendu PDF précédent.", error);
+  }
+  isCatalogPdfRendering = false;
+  const loadingTask = catalogPdfLoadingTask;
+  catalogPdfLoadingTask = null;
+  if (loadingTask) {
+    try {
+      await loadingTask.destroy();
+    } catch (error) {
+      console.warn("Impossible de libérer le chargement PDF précédent.", error);
+    }
+  }
+  const pdfDocument = catalogPdfDocument;
+  catalogPdfDocument = null;
+  if (pdfDocument) {
+    try {
+      await pdfDocument.destroy();
+    } catch (error) {
+      console.warn("Impossible de libérer le document PDF précédent.", error);
+    }
+  }
+  catalogPdfPage = 1;
+  const canvas = document.getElementById("catalog-pdf-canvas");
+  canvas.width = 0;
+  canvas.height = 0;
+  document.getElementById("catalog-pdf-viewer").classList.add("hidden");
+  updateCatalogPdfControls();
+}
+
+async function renderCatalogPdfPage(pageNumber) {
+  if (!catalogPdfDocument || pageNumber < 1 || pageNumber > catalogPdfDocument.numPages) return;
+  const generation = ++catalogPdfRenderGeneration;
+  isCatalogPdfRendering = true;
+  updateCatalogPdfControls();
+  document.getElementById("catalog-pdf-page-status").textContent = `Chargement de la page ${pageNumber}…`;
+  try {
+    await cancelCatalogPdfRender();
+    if (generation !== catalogPdfRenderGeneration || !catalogPdfDocument) return;
+    const page = await catalogPdfDocument.getPage(pageNumber);
+    if (generation !== catalogPdfRenderGeneration || !catalogPdfDocument) return;
+    const baseViewport = page.getViewport({ scale: 1 });
+    const scale = Math.min(1.6, 1400 / Math.max(baseViewport.width, baseViewport.height));
+    const viewport = page.getViewport({ scale });
+    const canvas = document.getElementById("catalog-pdf-canvas");
+    const context = canvas.getContext("2d", { alpha: false });
+    if (!context) throw new Error("Le navigateur ne peut pas afficher la page PDF.");
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    const renderTask = page.render({ canvasContext: context, viewport });
+    catalogPdfRenderTask = renderTask;
+    try {
+      await renderTask.promise;
+    } catch (error) {
+      if (error?.name === "RenderingCancelledException" && generation !== catalogPdfRenderGeneration) return;
+      throw error;
+    } finally {
+      if (catalogPdfRenderTask === renderTask) catalogPdfRenderTask = null;
+    }
+    if (generation !== catalogPdfRenderGeneration || !catalogPdfDocument) return;
+    catalogPdfPage = pageNumber;
+    document.getElementById("catalog-pdf-page-status").textContent =
+      `Page ${catalogPdfPage} / ${catalogPdfDocument.numPages}`;
+  } finally {
+    if (generation === catalogPdfRenderGeneration) {
+      isCatalogPdfRendering = false;
+      updateCatalogPdfControls();
+    }
+  }
+}
+
+async function openCatalogPdf(file) {
+  const generation = ++catalogPdfGeneration;
+  isCatalogPdfLoading = true;
+  updateCatalogPdfControls();
+  setCatalogPhotoStatus("Chargement du catalogue PDF…");
+  let loadingTask = null;
+  try {
+    const pdfjs = await loadPdfJs();
+    if (generation !== catalogPdfGeneration) return;
+    const data = new Uint8Array(await file.arrayBuffer());
+    if (generation !== catalogPdfGeneration) return;
+    loadingTask = pdfjs.getDocument({ data });
+    catalogPdfLoadingTask = loadingTask;
+    const pdfDocument = await loadingTask.promise;
+    if (generation !== catalogPdfGeneration) {
+      await pdfDocument.destroy();
+      return;
+    }
+    catalogPdfLoadingTask = null;
+    catalogPdfDocument = pdfDocument;
+    catalogPdfPage = 1;
+    document.getElementById("catalog-pdf-viewer").classList.remove("hidden");
+    setCatalogPhotoStatus("Parcourez le catalogue, puis ajoutez la page de l’offre à lire.");
+    await renderCatalogPdfPage(1);
+  } catch (error) {
+    if (generation !== catalogPdfGeneration) return;
+    console.error("Impossible d’ouvrir le catalogue PDF.", error);
+    setCatalogPhotoStatus("Impossible d’ouvrir ce PDF. Vérifiez le fichier puis réessayez.");
+    showToast("Le catalogue PDF n’a pas pu être ouvert.");
+  } finally {
+    if (catalogPdfLoadingTask === loadingTask) catalogPdfLoadingTask = null;
+    if (generation === catalogPdfGeneration) {
+      isCatalogPdfLoading = false;
+      updateCatalogPdfControls();
+    }
+  }
+}
+
+async function processCatalogFile(file) {
+  if (!file) return;
+  if (isCatalogPdfLoading || isCatalogPdfRendering || isCatalogPhotoProcessing) {
+    showToast("Attendez la fin du traitement avant de choisir un autre fichier.");
+    return;
+  }
+  const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name || "");
+  const isImage = file.type.startsWith("image/");
+  if (!isPdf && !isImage) {
+    document.getElementById("catalog-photo-panel").classList.remove("hidden");
+    setCatalogPhotoStatus("Choisissez une image ou un fichier PDF.");
+    showToast("Ce type de fichier n’est pas pris en charge.");
+    return;
+  }
+  if (!file.size || file.size > 50 * 1024 * 1024) {
+    document.getElementById("catalog-photo-panel").classList.remove("hidden");
+    setCatalogPhotoStatus("Le fichier est vide ou dépasse la limite de 50 Mo.");
+    showToast("Choisissez un fichier non vide de moins de 50 Mo.");
+    return;
+  }
+  document.getElementById("catalog-photo-panel").classList.remove("hidden");
+  try {
+    await closeCatalogPdf();
+    if (isPdf) {
+      clearCatalogPhotoSelection("Chargement du catalogue PDF…");
+      await openCatalogPdf(file);
+    } else {
+      await processCatalogPhoto(file);
+    }
+  } catch (error) {
+    console.error("Impossible de préparer le fichier du catalogue.", error);
+    setCatalogPhotoStatus("Impossible de préparer ce fichier. Vérifiez le fichier puis réessayez.");
+    showToast("Le fichier du catalogue n’a pas pu être préparé.");
+  }
+}
+
+async function addCatalogPdfPageAsPromo() {
+  if (!catalogPdfDocument || isCatalogPdfRendering || isCatalogPhotoProcessing) return;
+  try {
+    const canvas = document.getElementById("catalog-pdf-canvas");
+    const pageImage = await new Promise((resolve, reject) => {
+      canvas.toBlob((blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error("La page PDF ne peut pas être convertie en image."));
+      }, "image/jpeg", 0.92);
+    });
+    await processCatalogPhoto(pageImage);
+  } catch (error) {
+    console.error("Impossible d’ajouter la page PDF comme offre.", error);
+    setCatalogPhotoStatus("La page PDF n’a pas pu être convertie en miniature.");
+    showToast("Impossible de préparer cette page PDF.");
+  }
+}
+
 async function getCatalogOcrWorker() {
   const Tesseract = await loadTesseract();
   if (!catalogOcrWorkerPromise) {
@@ -1805,12 +2062,8 @@ async function processCatalogPhoto(file) {
   const priceInput = form.elements.namedItem("price");
   const originalItem = itemInput.value;
   const originalPrice = priceInput.value;
-  const photoButtons = [
-    document.getElementById("take-catalog-photo"),
-    document.getElementById("import-catalog-photo")
-  ];
   isCatalogPhotoProcessing = true;
-  photoButtons.forEach((button) => { button.disabled = true; });
+  updateCatalogPdfControls();
   clearCatalogPhotoSelection("Compression de la photo…");
   const generation = catalogPhotoGeneration;
   try {
@@ -1843,7 +2096,7 @@ async function processCatalogPhoto(file) {
     showToast("La photo n’a pas pu être préparée. Vérifiez le format et la taille du fichier.");
   } finally {
     isCatalogPhotoProcessing = false;
-    photoButtons.forEach((button) => { button.disabled = false; });
+    updateCatalogPdfControls();
   }
 }
 
@@ -2148,6 +2401,14 @@ async function handleLoyaltyBarcode(decodedText) {
   }
 }
 
+function getAllScannerFormats() {
+  const supportedFormats = window.Html5QrcodeSupportedFormats;
+  if (!supportedFormats) throw new Error("html5-qrcode ne fournit pas la liste des formats.");
+  const formats = [...new Set(Object.values(supportedFormats).filter((value) => typeof value === "number"))];
+  if (!formats.length) throw new Error("Aucun format de scan n’est disponible.");
+  return formats;
+}
+
 async function startLoyaltyScanner() {
   const panel = document.getElementById("loyalty-scanner-panel");
   const button = document.getElementById("scan-loyalty-card");
@@ -2167,12 +2428,16 @@ async function startLoyaltyScanner() {
   try {
     const Html5Qrcode = await loadHtml5Qrcode();
     if (!document.getElementById("loyalty-cards-dialog").open) return;
-    if (!loyaltyScanner) loyaltyScanner = new Html5Qrcode("loyalty-scanner-reader");
+    if (!loyaltyScanner) {
+      loyaltyScanner = new Html5Qrcode("loyalty-scanner-reader", {
+        formatsToSupport: getAllScannerFormats()
+      });
+    }
     if (isLoyaltyScannerRunning) return;
     setLoyaltyScannerStatus("Autorisez l’accès à la caméra pour scanner votre carte.");
     await loyaltyScanner.start(
       { facingMode: "environment" },
-      { fps: 10, qrbox: { width: 250, height: 150 } },
+      { fps: 10, qrbox: { width: 280, height: 150 } },
       handleLoyaltyBarcode,
       () => {}
     );
@@ -2499,10 +2764,20 @@ async function handleScannedBarcode(decodedText) {
     productLookupPending = false;
     return;
   }
-  const barcode = String(decodedText || "").trim().replace(/\s/g, "");
+  const decodedValue = String(decodedText || "").trim();
+  const barcode = decodedValue.replace(/\s/g, "");
   if (!/^\d{8,14}$/.test(barcode)) {
-    setProductScannerStatus("Code-barres non reconnu. Scannez un code EAN/UPC.");
-    showToast("Ce code n’est pas un code-barres produit compatible.");
+    if (!decodedValue || decodedValue.length > 120 || /[\u0000-\u001F\u007F]/.test(decodedValue)) {
+      setProductScannerStatus("Contenu du code non pris en charge. Ajoutez l’article manuellement.");
+      showToast("Le contenu scanné ne peut pas être utilisé comme article.");
+      productLookupPending = false;
+      return;
+    }
+    const itemInput = document.getElementById("shopping-form").elements.namedItem("item");
+    itemInput.value = decodedValue;
+    itemInput.focus();
+    setProductScannerStatus("Code lu. Son contenu a été placé dans le champ article ; vérifiez-le puis ajoutez-le.");
+    showToast("Contenu du code ajouté au champ article.");
     productLookupPending = false;
     return;
   }
@@ -2575,12 +2850,16 @@ async function startProductScanner() {
     const Html5Qrcode = await loadHtml5Qrcode();
     if (!document.getElementById("view-shopping").classList.contains("active")
       || document.getElementById("loyalty-cards-dialog").open) return;
-    if (!html5QrCode) html5QrCode = new Html5Qrcode("product-scanner-reader");
+    if (!html5QrCode) {
+      html5QrCode = new Html5Qrcode("product-scanner-reader", {
+        formatsToSupport: getAllScannerFormats()
+      });
+    }
     if (isProductScannerRunning) return;
-    setProductScannerStatus("Autorisez l’accès à la caméra pour scanner un code-barres.");
+    setProductScannerStatus("Autorisez l’accès à la caméra pour scanner un code-barres ou un QR code.");
     await html5QrCode.start(
       { facingMode: "environment" },
-      { fps: 10, qrbox: { width: 250, height: 150 } },
+      { fps: 10, qrbox: { width: 280, height: 150 } },
       handleScannedBarcode,
       () => {}
     );
@@ -2591,7 +2870,7 @@ async function startProductScanner() {
       panel.classList.add("hidden");
       return;
     }
-    setProductScannerStatus("Caméra active. Placez le code-barres dans le cadre.");
+    setProductScannerStatus("Caméra active. Placez le code-barres ou le QR code dans le cadre.");
   } catch (error) {
     console.error("Impossible de démarrer le scanner caméra.", error);
     const libraryFailed = /html5-qrcode/i.test(String(error?.message || ""));
@@ -2807,27 +3086,32 @@ document.getElementById("import-form").addEventListener("submit", async (event) 
     : "Recette importée dans le carnet partagé !");
 });
 
-document.getElementById("toggle-catalog-photo").addEventListener("click", (event) => {
-  const panel = document.getElementById("catalog-photo-panel");
-  const expanded = event.currentTarget.getAttribute("aria-expanded") === "true";
-  panel.classList.toggle("hidden", expanded);
-  event.currentTarget.setAttribute("aria-expanded", String(!expanded));
-  if (!expanded) document.getElementById("take-catalog-photo").focus();
+document.getElementById("select-catalog-file").addEventListener("click", () => {
+  if (!isCatalogPdfLoading && !isCatalogPdfRendering && !isCatalogPhotoProcessing) {
+    document.getElementById("catalog-file-input").click();
+  }
 });
-document.getElementById("take-catalog-photo").addEventListener("click", () => {
-  if (!isCatalogPhotoProcessing) document.getElementById("catalog-camera-input").click();
+document.getElementById("catalog-file-input").addEventListener("change", (event) => {
+  const input = event.currentTarget;
+  const file = input.files && input.files[0];
+  input.value = "";
+  if (file) processCatalogFile(file);
 });
-document.getElementById("import-catalog-photo").addEventListener("click", () => {
-  if (!isCatalogPhotoProcessing) document.getElementById("catalog-import-input").click();
-});
-["catalog-camera-input", "catalog-import-input"].forEach((inputId) => {
-  document.getElementById(inputId).addEventListener("change", (event) => {
-    const input = event.currentTarget;
-    const file = input.files && input.files[0];
-    input.value = "";
-    if (file) processCatalogPhoto(file);
+document.getElementById("catalog-pdf-previous").addEventListener("click", () => {
+  renderCatalogPdfPage(catalogPdfPage - 1).catch((error) => {
+    console.error("Impossible d’afficher la page PDF précédente.", error);
+    setCatalogPhotoStatus("Impossible d’afficher cette page PDF.");
+    showToast("La page PDF n’a pas pu être affichée.");
   });
 });
+document.getElementById("catalog-pdf-next").addEventListener("click", () => {
+  renderCatalogPdfPage(catalogPdfPage + 1).catch((error) => {
+    console.error("Impossible d’afficher la page PDF suivante.", error);
+    setCatalogPhotoStatus("Impossible d’afficher cette page PDF.");
+    showToast("La page PDF n’a pas pu être affichée.");
+  });
+});
+document.getElementById("add-catalog-pdf-page").addEventListener("click", addCatalogPdfPageAsPromo);
 document.getElementById("remove-catalog-photo").addEventListener("click", () => {
   clearCatalogPhotoSelection("Photo retirée. Le nom et le prix déjà détectés sont conservés.");
 });
@@ -2995,6 +3279,13 @@ document.getElementById("start-product-scan").addEventListener("click", startPro
 document.getElementById("stop-product-scan").addEventListener("click", async () => {
   const stopped = await stopProductScanner();
   if (stopped) document.getElementById("product-scanner-panel").classList.add("hidden");
+});
+
+document.getElementById("planning-day-tabs").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-planning-day]");
+  if (!button || !WEEK_DAYS.includes(button.dataset.planningDay)) return;
+  selectedPlanningDay = button.dataset.planningDay;
+  updatePlanningDaySelection();
 });
 
 document.getElementById("weekly-plan").addEventListener("change", (event) => {
