@@ -36,6 +36,7 @@ const STORAGE_KEY = "le-carnet-recettes-v1";
 const SHOPPING_KEY = "le-carnet-courses-v1";
 const WEEKLY_PLAN_KEY = "le-carnet-planning-v1";
 const SHOPPING_SETTINGS_KEY = "le-carnet-magasins-v1";
+const ACTIVE_VIEW_SESSION_KEY = "atelier-gourmand-active-view";
 const SHOPPING_PRICES_KEY = "le-carnet-prix-magasins-v1";
 const LOYALTY_CARDS_KEY = "le-carnet-cartes-fidelite-v1";
 const HTML5_QR_CODE_URL = "https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js";
@@ -639,6 +640,23 @@ function showToast(message) {
   toastTimer = setTimeout(() => toast.classList.remove("show"), 2800);
 }
 
+function getSavedActiveView() {
+  try {
+    return sessionStorage.getItem(ACTIVE_VIEW_SESSION_KEY) === "shopping" ? "shopping" : "recipes";
+  } catch (error) {
+    console.warn("Impossible de restaurer l’onglet précédent.", error);
+    return "recipes";
+  }
+}
+
+function saveActiveView(view) {
+  try {
+    sessionStorage.setItem(ACTIVE_VIEW_SESSION_KEY, view);
+  } catch (error) {
+    console.warn("Impossible d’enregistrer l’onglet courant.", error);
+  }
+}
+
 function goTo(view) {
   if (!views.includes(view)) return;
   if (view !== "shopping") {
@@ -652,6 +670,7 @@ function goTo(view) {
     showToast("Connectez-vous comme propriétaire pour modifier le carnet.");
     return;
   }
+  saveActiveView(view);
   document.querySelectorAll(".view").forEach((section) => section.classList.toggle("active", section.id === `view-${view}`));
   document.querySelectorAll(".nav-link").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
   document.getElementById("breadcrumb-current").textContent = viewLabels[view];
@@ -1694,44 +1713,71 @@ function getShoppingPhoto(item) {
 }
 
 function createCatalogJpegDataUrl(image, maxDimension, quality) {
-  const scale = Math.min(1, maxDimension / image.naturalWidth, maxDimension / image.naturalHeight);
+  const imageWidth = image.naturalWidth || image.width;
+  const imageHeight = image.naturalHeight || image.height;
+  const scale = Math.min(1, maxDimension / imageWidth, maxDimension / imageHeight);
   const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-  const context = canvas.getContext("2d");
+  canvas.width = Math.max(1, Math.round(imageWidth * scale));
+  canvas.height = Math.max(1, Math.round(imageHeight * scale));
+  const context = canvas.getContext("2d", { alpha: false });
   if (!context) throw new Error("Le navigateur ne peut pas traiter cette image.");
   context.fillStyle = "#fff";
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL("image/jpeg", quality);
+  try {
+    return canvas.toDataURL("image/jpeg", quality);
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 async function compressCatalogPhoto(file) {
-  const imageUrl = URL.createObjectURL(file);
   let image;
-  try {
-    image = await new Promise((resolve, reject) => {
-      const loadedImage = new Image();
-      loadedImage.onload = () => resolve(loadedImage);
-      loadedImage.onerror = () => reject(new Error("Le fichier ne peut pas être lu comme une image."));
-      loadedImage.src = imageUrl;
-    });
-  } finally {
-    URL.revokeObjectURL(imageUrl);
+  let bitmap = null;
+  if (typeof createImageBitmap === "function") {
+    try {
+      bitmap = await createImageBitmap(file, { resizeWidth: 1200, resizeQuality: "medium" });
+      image = bitmap;
+    } catch (error) {
+      console.warn("Réduction de l’image au décodage indisponible; utilisation du décodeur classique.", error);
+    }
   }
-  if (!image.naturalWidth || !image.naturalHeight) throw new Error("Les dimensions de la photo sont invalides.");
+  if (!image) {
+    const imageUrl = URL.createObjectURL(file);
+    try {
+      image = await new Promise((resolve, reject) => {
+        const loadedImage = new Image();
+        loadedImage.onload = () => resolve(loadedImage);
+        loadedImage.onerror = () => reject(new Error("Le fichier ne peut pas être lu comme une image."));
+        loadedImage.src = imageUrl;
+      });
+    } finally {
+      URL.revokeObjectURL(imageUrl);
+    }
+  }
+  const imageWidth = image.naturalWidth || image.width;
+  const imageHeight = image.naturalHeight || image.height;
+  if (!imageWidth || !imageHeight) {
+    if (bitmap) bitmap.close();
+    throw new Error("Les dimensions de la photo sont invalides.");
+  }
 
-  let thumbnail = createCatalogJpegDataUrl(image, 400, 0.68);
-  if (thumbnail.length > CATALOG_PHOTO_MAX_DATA_LENGTH) {
-    thumbnail = createCatalogJpegDataUrl(image, 320, 0.5);
+  try {
+    let thumbnail = createCatalogJpegDataUrl(image, 400, 0.68);
+    if (thumbnail.length > CATALOG_PHOTO_MAX_DATA_LENGTH) {
+      thumbnail = createCatalogJpegDataUrl(image, 320, 0.5);
+    }
+    if (thumbnail.length > CATALOG_PHOTO_MAX_DATA_LENGTH) {
+      throw new Error("Cette image ne peut pas être suffisamment compressée pour le stockage local.");
+    }
+    return {
+      thumbnail,
+      ocrImage: createCatalogJpegDataUrl(image, 1200, 0.78)
+    };
+  } finally {
+    if (bitmap) bitmap.close();
   }
-  if (thumbnail.length > CATALOG_PHOTO_MAX_DATA_LENGTH) {
-    throw new Error("Cette image ne peut pas être suffisamment compressée pour le stockage local.");
-  }
-  return {
-    thumbnail,
-    ocrImage: createCatalogJpegDataUrl(image, 1600, 0.82)
-  };
 }
 
 function loadTesseract() {
@@ -1796,9 +1842,11 @@ function updateCatalogPdfControls() {
   document.getElementById("add-catalog-pdf-page").disabled = !hasPdf
     || isCatalogPdfRendering
     || isCatalogPhotoProcessing;
-  document.getElementById("select-catalog-file").disabled = isCatalogPdfLoading
+  const photoActionDisabled = isCatalogPdfLoading
     || isCatalogPdfRendering
     || isCatalogPhotoProcessing;
+  document.getElementById("select-catalog-file").disabled = photoActionDisabled;
+  document.getElementById("take-catalog-photo").disabled = photoActionDisabled;
 }
 
 async function cancelCatalogPdfRender() {
@@ -3089,14 +3137,23 @@ document.getElementById("import-form").addEventListener("submit", async (event) 
 
 document.getElementById("select-catalog-file").addEventListener("click", () => {
   if (!isCatalogPdfLoading && !isCatalogPdfRendering && !isCatalogPhotoProcessing) {
+    saveActiveView("shopping");
     document.getElementById("catalog-file-input").click();
   }
 });
-document.getElementById("catalog-file-input").addEventListener("change", (event) => {
-  const input = event.currentTarget;
-  const file = input.files && input.files[0];
-  input.value = "";
-  if (file) processCatalogFile(file);
+document.getElementById("take-catalog-photo").addEventListener("click", () => {
+  if (!isCatalogPdfLoading && !isCatalogPdfRendering && !isCatalogPhotoProcessing) {
+    saveActiveView("shopping");
+    document.getElementById("catalog-camera-input").click();
+  }
+});
+["catalog-file-input", "catalog-camera-input"].forEach((inputId) => {
+  document.getElementById(inputId).addEventListener("change", (event) => {
+    const input = event.currentTarget;
+    const file = input.files && input.files[0];
+    input.value = "";
+    if (file) processCatalogFile(file);
+  });
 });
 document.getElementById("catalog-pdf-previous").addEventListener("click", () => {
   renderCatalogPdfPage(catalogPdfPage - 1).catch((error) => {
@@ -3398,3 +3455,4 @@ initializeShoppingPackageDetails();
 renderRecipes();
 renderPlanning();
 renderShopping();
+goTo(getSavedActiveView());

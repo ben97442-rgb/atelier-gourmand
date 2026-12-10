@@ -205,9 +205,11 @@
               <button type="submit" aria-label="Ajouter">＋</button>
             </form>
             <div class="catalog-photo-actions">
-              <button id="select-catalog-file" class="button button-outline" type="button">Photo catalogue / promo</button>
+              <button id="take-catalog-photo" class="button button-outline" type="button">Prendre une photo</button>
+              <input id="catalog-camera-input" class="catalog-file-input" type="file" accept="image/*" capture="environment" aria-label="Prendre une photo du catalogue">
+              <button id="select-catalog-file" class="button button-outline" type="button">Choisir une image ou un PDF</button>
               <input id="catalog-file-input" class="catalog-file-input" type="file" accept="image/*,application/pdf,.pdf" aria-label="Choisir une image ou un catalogue PDF">
-              <span>Choisissez une image ou un PDF dans vos fichiers. La miniature reste sur cet appareil.</span>
+              <span>La photo est réduite avant la lecture pour limiter la mémoire utilisée sur mobile.</span>
             </div>
             <section id="catalog-photo-panel" class="catalog-photo-panel hidden" aria-label="Aperçu de l’offre">
               <p id="catalog-photo-status" class="catalog-photo-status" role="status" aria-live="polite"></p>
