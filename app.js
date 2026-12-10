@@ -47,7 +47,7 @@ const CATALOG_PHOTO_MAX_DATA_LENGTH = 350_000;
 const WEEK_DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
 const WEEK_DAY_ABBREVIATIONS = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
 const MEALS = [{ id: "midi", label: "Midi" }, { id: "soir", label: "Soir" }];
-const DEFAULT_STORES = ["Leclerc", "Carrefour", "Run Market", "Super U", "Leader Price", "Score", "Inter Marché", "Autre"];
+const DEFAULT_STORES = ["Leclerc", "Carrefour", "Run Market", "Super U", "Leader Price", "Inter Marché", "Score", "Autre"];
 const SHOPPING_AISLES = ["Fruits & légumes", "Boucherie & poissonnerie", "Produits frais", "Boulangerie", "Surgelés", "Boissons", "Épicerie", "Autres"];
 const PACKAGE_UNITS = ["g", "kg", "ml", "L"];
 const PACKAGE_TYPES = ["Vrac", "Sachet", "Sous vide", "Barquette", "Lot"];
@@ -2487,6 +2487,7 @@ async function openLoyaltyCards() {
 }
 
 function renderShopping() {
+  renderStoreControls();
   const list = document.getElementById("shopping-list");
   const groupedItems = SHOPPING_AISLES.map((aisle) => ({
     aisle,
