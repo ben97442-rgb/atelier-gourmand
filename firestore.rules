@@ -67,7 +67,7 @@ service cloud.firestore {
       allow read, delete: if isUser(userId) && dataId == 'current';
       allow create, update: if isUser(userId)
         && dataId == 'current'
-        && request.resource.data.keys().hasOnly(['currentStore', 'customStores', 'priceRecords', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['currentStore', 'customStores', 'priceRecords', 'shoppingItems', 'shoppingItemsUpdatedAt', 'updatedAt'])
         && request.resource.data.keys().hasAll(['currentStore', 'customStores', 'priceRecords', 'updatedAt'])
         && request.resource.data.currentStore is string
         && request.resource.data.currentStore.size() > 0
@@ -76,6 +76,19 @@ service cloud.firestore {
         && request.resource.data.customStores.size() <= 50
         && request.resource.data.priceRecords is list
         && request.resource.data.priceRecords.size() <= 500
+        && (!('shoppingItems' in request.resource.data)
+          || (
+            request.resource.data.shoppingItems is list
+            && request.resource.data.shoppingItems.size() <= 500
+            && 'shoppingItemsUpdatedAt' in request.resource.data
+            && request.resource.data.shoppingItemsUpdatedAt is string
+            && request.resource.data.shoppingItemsUpdatedAt.size() <= 40
+          ))
+        && (!('shoppingItemsUpdatedAt' in request.resource.data)
+          || (
+            request.resource.data.shoppingItemsUpdatedAt is string
+            && request.resource.data.shoppingItemsUpdatedAt.size() <= 40
+          ))
         && request.resource.data.updatedAt is string;
     }
   }

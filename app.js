@@ -34,6 +34,7 @@ const db = getFirestore(firebaseApp);
 
 const STORAGE_KEY = "le-carnet-recettes-v1";
 const SHOPPING_KEY = "le-carnet-courses-v1";
+const SHOPPING_UPDATED_KEY = "le-carnet-courses-updated-v1";
 const WEEKLY_PLAN_KEY = "le-carnet-planning-v1";
 const SHOPPING_SETTINGS_KEY = "le-carnet-magasins-v1";
 const ACTIVE_VIEW_SESSION_KEY = "atelier-gourmand-active-view";
@@ -95,6 +96,9 @@ const starterRecipes = [
 
 let recipes = loadJson(STORAGE_KEY, null);
 let shoppingItems = loadJson(SHOPPING_KEY, []);
+let shoppingItemsUpdatedAt = loadJson(SHOPPING_UPDATED_KEY, "");
+if (typeof shoppingItemsUpdatedAt !== "string") shoppingItemsUpdatedAt = "";
+let shoppingItemsRevision = 0;
 let weeklyPlan = loadJson(WEEKLY_PLAN_KEY, {});
 let selectedPlanningDay = WEEK_DAYS[0];
 let shoppingSettings = loadJson(SHOPPING_SETTINGS_KEY, {});
@@ -140,6 +144,7 @@ let catalogPdfRenderGeneration = 0;
 let isCatalogPdfLoading = false;
 let isCatalogPdfRendering = false;
 let privateShoppingLoadGeneration = 0;
+let privateShoppingSyncReadyUid = "";
 let privateShoppingSyncTimer = 0;
 let lastPrivateShoppingSyncUid = "";
 let privateShoppingWriteQueue = Promise.resolve();
@@ -188,13 +193,18 @@ function saveRecipes() {
 }
 
 function saveShopping() {
+  const updatedAt = new Date().toISOString();
   try {
     localStorage.setItem(SHOPPING_KEY, JSON.stringify(shoppingItems));
+    localStorage.setItem(SHOPPING_UPDATED_KEY, JSON.stringify(updatedAt));
+    shoppingItemsUpdatedAt = updatedAt;
+    shoppingItemsRevision += 1;
   } catch (error) {
     console.error("Impossible d’enregistrer la liste de courses.", error);
     showToast("Impossible d’enregistrer la liste de courses.");
     throw error;
   }
+  schedulePrivateShoppingSync();
 }
 
 function cloneRecipes(value) {
@@ -401,11 +411,6 @@ function startRecipeSync() {
     updateOwnerControls();
     renderRecipes();
     renderPlanning();
-    try {
-      rebuildPlanningShopping();
-    } catch (error) {
-      console.error("Impossible de recalculer la liste à partir du planning synchronisé.", error);
-    }
     if (activeRecipeId && document.getElementById("recipe-dialog").open) {
       const activeRecipe = recipes.find((item) => item.id === activeRecipeId);
       if (activeRecipe) refreshActiveRecipe(activeRecipe);
@@ -1192,11 +1197,6 @@ async function saveEditedRecipe(event) {
     cloudSyncError = error;
     console.error("La recette a été enregistrée localement, mais sa synchronisation a échoué.", error);
   }
-  try {
-    rebuildPlanningShopping();
-  } catch (error) {
-    console.error("Impossible de recalculer les courses après la modification de la recette.", error);
-  }
   event.currentTarget.reset();
   document.getElementById("recipe-dialog").close();
   renderRecipes();
@@ -1433,7 +1433,6 @@ function updatePlanningSlot(slotId, slot) {
 
   try {
     saveWeeklyPlan();
-    rebuildPlanningShopping();
     renderPlanning();
   } catch (error) {
     weeklyPlan = previousPlan;
@@ -1701,6 +1700,20 @@ function getArticlePriceComparison(item) {
       : `<span class="store-price">${text}</span>`;
     return `${index ? " | " : ""}${output}`;
   }).join("")}</small>`;
+}
+
+function getShoppingUnitPriceBadge(item) {
+  const measure = getPackageMeasure(item);
+  const price = getStorePrice(item);
+  if (!measure || price === null) {
+    return '<span class="shopping-unit-price-badge" data-unit-price-badge hidden></span>';
+  }
+  const unitPrice = new Intl.NumberFormat("fr-FR", {
+    style: "currency",
+    currency: "EUR"
+  }).format(price / measure.amount);
+  const unit = measure.unit === "kg" ? "kg" : "L";
+  return `<span class="shopping-unit-price-badge" data-unit-price-badge title="Prix au ${unit}">${escapeHtml(unitPrice)}/${unit}</span>`;
 }
 
 function getShoppingPhoto(item) {
@@ -2211,6 +2224,8 @@ function privateShoppingData() {
     currentStore,
     customStores,
     priceRecords,
+    shoppingItems: shoppingItems.map(({ photo, ...item }) => item),
+    shoppingItemsUpdatedAt,
     updatedAt: new Date().toISOString()
   };
 }
@@ -2219,7 +2234,7 @@ async function savePrivateShoppingDataToCloud(uid) {
   if (auth.currentUser?.uid !== uid) return;
   const data = privateShoppingData();
   const size = new TextEncoder().encode(JSON.stringify(data)).length;
-  if (size > 850 * 1024 || data.priceRecords.length > 500 || data.customStores.length > 50) {
+  if (size > 850 * 1024 || data.priceRecords.length > 500 || data.customStores.length > 50 || data.shoppingItems.length > 500) {
     throw new Error("Les données privées dépassent les limites de synchronisation.");
   }
   await setDoc(doc(db, "users", uid, "shoppingData", "current"), data);
@@ -2241,19 +2256,20 @@ function setStoreSyncStatus(message, isError = false, isSuccess = false) {
 function schedulePrivateShoppingSync() {
   const uid = auth.currentUser?.uid;
   if (!uid) {
-    setStoreSyncStatus("Prix et magasins enregistrés sur cet appareil.");
+    setStoreSyncStatus("Liste, prix et magasins enregistrés sur cet appareil.");
     return;
   }
+  if (privateShoppingSyncReadyUid !== uid) return;
   lastPrivateShoppingSyncUid = uid;
   clearTimeout(privateShoppingSyncTimer);
   privateShoppingSyncTimer = window.setTimeout(async () => {
     if (auth.currentUser?.uid !== lastPrivateShoppingSyncUid) return;
     try {
       await queuePrivateShoppingCloudWrite(uid);
-      setStoreSyncStatus("Prix et magasins synchronisés avec Firebase.", false, true);
+      setStoreSyncStatus("Liste, prix et magasins synchronisés avec Firebase.", false, true);
     } catch (error) {
-      console.error("Impossible de synchroniser les prix et magasins avec Firebase.", error);
-      setStoreSyncStatus("Prix enregistrés localement ; synchronisation Firebase impossible.", true);
+      console.error("Impossible de synchroniser la liste, les prix et les magasins avec Firebase.", error);
+      setStoreSyncStatus("Liste et prix enregistrés localement ; synchronisation Firebase impossible.", true);
       showToast("Données conservées localement, mais Firebase n’a pas pu les synchroniser.");
     }
   }, 650);
@@ -2261,6 +2277,7 @@ function schedulePrivateShoppingSync() {
 
 async function loadPrivateShoppingData(user) {
   const generation = ++privateShoppingLoadGeneration;
+  const localShoppingRevision = shoppingItemsRevision;
   try {
     const snapshot = await getDoc(doc(db, "users", user.uid, "shoppingData", "current"));
     if (generation !== privateShoppingLoadGeneration || auth.currentUser?.uid !== user.uid) return;
@@ -2281,19 +2298,41 @@ async function loadPrivateShoppingData(user) {
         && [...DEFAULT_STORES, ...customStores].includes(remote.currentStore)) {
         currentStore = remote.currentStore;
       }
+      if (Array.isArray(remote.shoppingItems)) {
+        const hasLocalShopping = localStorage.getItem(SHOPPING_KEY) !== null;
+        const localUpdatedAt = Date.parse(shoppingItemsUpdatedAt) || 0;
+        const remoteUpdatedAt = Date.parse(remote.shoppingItemsUpdatedAt || "") || 0;
+        const localChangedDuringLoad = shoppingItemsRevision !== localShoppingRevision;
+        if (!localChangedDuringLoad && (!hasLocalShopping || remoteUpdatedAt > localUpdatedAt)) {
+          const localPhotos = new Map(shoppingItems
+            .filter((item) => item && typeof item.id === "string" && typeof item.photo === "string")
+            .map((item) => [item.id, item.photo]));
+          shoppingItems = remote.shoppingItems
+            .filter((item) => item && typeof item.id === "string" && typeof item.text === "string")
+            .map((item) => ({
+              ...item,
+              photo: localPhotos.get(item.id) || ""
+            }));
+          shoppingItemsUpdatedAt = typeof remote.shoppingItemsUpdatedAt === "string"
+            ? remote.shoppingItemsUpdatedAt
+            : "";
+        }
+      }
     }
+    saveShopping();
+    privateShoppingSyncReadyUid = user.uid;
     savePriceRecordsLocal();
     saveShoppingSettingsLocal();
     renderStoreControls();
     renderShopping();
     await queuePrivateShoppingCloudWrite(user.uid);
     if (generation === privateShoppingLoadGeneration && auth.currentUser?.uid === user.uid) {
-      setStoreSyncStatus("Prix et magasins synchronisés avec Firebase.", false, true);
+      setStoreSyncStatus("Liste, prix et magasins synchronisés avec Firebase.", false, true);
     }
   } catch (error) {
     console.error("Impossible de charger ou synchroniser les données privées de courses.", error);
     if (generation === privateShoppingLoadGeneration) {
-      setStoreSyncStatus("Prix et magasins enregistrés localement ; Firebase est indisponible.", true);
+      setStoreSyncStatus("Liste, prix et magasins enregistrés localement ; Firebase est indisponible.", true);
       showToast("Les données restent sur cet appareil ; synchronisation Firebase impossible.");
     }
   }
@@ -2550,23 +2589,27 @@ function renderShopping() {
       const packageQuantityValue = Number.isFinite(packageQuantity) && packageQuantity > 0 ? packageQuantity : "";
       const packageUnit = PACKAGE_UNITS.includes(item.packageUnit) ? item.packageUnit : "";
       const packaging = PACKAGE_TYPES.includes(item.packaging) ? item.packaging : "";
+      const detailsId = `shopping-item-details-${item.id}`;
       return `
         <li class="shopping-item${item.checked ? " checked" : ""}">
           <input type="checkbox" data-toggle-item="${escapeHtml(item.id)}" ${item.checked ? "checked" : ""} aria-label="Cocher ${escapeHtml(item.text)}">
           <div class="shopping-item-info">
-            <div class="shopping-item-title">${photo ? `<img class="shopping-item-photo" src="${photo}" alt="Photo de ${escapeHtml(item.text)}" width="56" height="56" loading="lazy">` : ""}<span>${escapeHtml(item.text)}</span></div>
-            <div class="shopping-item-specs">
-              <label class="shopping-item-detail">Poids / volume
-                <span class="shopping-item-quantity-controls"><input data-item-package-quantity="${escapeHtml(item.id)}" type="number" min="0.001" step="any" inputmode="decimal" value="${escapeHtml(packageQuantityValue)}" aria-label="Poids ou volume de ${escapeHtml(item.text)}"><select data-item-package-unit="${escapeHtml(item.id)}" aria-label="Unité de poids ou volume pour ${escapeHtml(item.text)}"><option value="">Unité</option>${PACKAGE_UNITS.map((unit) => `<option value="${unit}" ${unit === packageUnit ? "selected" : ""}>${unit}</option>`).join("")}</select></span>
-              </label>
-              <label class="shopping-item-detail">Conditionnement
-                <select data-item-packaging="${escapeHtml(item.id)}" aria-label="Conditionnement de ${escapeHtml(item.text)}"><option value="">Non précisé</option>${PACKAGE_TYPES.map((type) => `<option value="${type}" ${type === packaging ? "selected" : ""}>${type}</option>`).join("")}</select>
-              </label>
+            <div class="shopping-item-title">${photo ? `<img class="shopping-item-photo" src="${photo}" alt="Photo de ${escapeHtml(item.text)}" width="56" height="56" loading="lazy">` : ""}<span class="shopping-item-name">${escapeHtml(item.text)}</span>${getShoppingUnitPriceBadge(item)}</div>
+            <div class="shopping-item-details" id="${escapeHtml(detailsId)}">
+              <div class="shopping-item-specs">
+                <label class="shopping-item-detail">Poids / volume
+                  <span class="shopping-item-quantity-controls"><input data-item-package-quantity="${escapeHtml(item.id)}" type="number" min="0.001" step="any" inputmode="decimal" value="${escapeHtml(packageQuantityValue)}" aria-label="Poids ou volume de ${escapeHtml(item.text)}"><select data-item-package-unit="${escapeHtml(item.id)}" aria-label="Unité de poids ou volume pour ${escapeHtml(item.text)}"><option value="">Unité</option>${PACKAGE_UNITS.map((unit) => `<option value="${unit}" ${unit === packageUnit ? "selected" : ""}>${unit}</option>`).join("")}</select></span>
+                </label>
+                <label class="shopping-item-detail">Conditionnement
+                  <select data-item-packaging="${escapeHtml(item.id)}" aria-label="Conditionnement de ${escapeHtml(item.text)}"><option value="">Non précisé</option>${PACKAGE_TYPES.map((type) => `<option value="${type}" ${type === packaging ? "selected" : ""}>${type}</option>`).join("")}</select>
+                </label>
+              </div>
+              ${getArticlePriceComparison(item)}
             </div>
-            ${getArticlePriceComparison(item)}
           </div>
           <label class="shopping-item-price-field"><input class="shopping-item-price" data-item-price="${escapeHtml(item.id)}" type="number" min="0" step="0.01" inputmode="decimal" value="${currentPrice === null ? "" : escapeHtml(currentPrice)}" aria-label="Prix en euros chez ${escapeHtml(currentStore)} pour ${escapeHtml(item.text)}"><span>€</span></label>
-          <button class="remove-item" data-remove-item="${escapeHtml(item.id)}" aria-label="Supprimer ${escapeHtml(item.text)}">×</button>
+          <button class="shopping-item-expand" data-toggle-item-details type="button" aria-expanded="false" aria-controls="${escapeHtml(detailsId)}" aria-label="Afficher les détails de ${escapeHtml(item.text)}" title="Détails">⌄</button>
+          <button class="remove-item" data-remove-item="${escapeHtml(item.id)}" type="button" aria-label="Supprimer ${escapeHtml(item.text)}">×</button>
         </li>`;
     }).join("")}`).join("");
   list.querySelectorAll("[data-toggle-item]").forEach((input) => input.addEventListener("change", () => {
@@ -2574,6 +2617,13 @@ function renderShopping() {
     if (item) item.checked = input.checked;
     saveShopping();
     renderShopping();
+  }));
+  list.querySelectorAll("[data-toggle-item-details]").forEach((button) => button.addEventListener("click", () => {
+    const row = button.closest(".shopping-item");
+    const expanded = row.classList.toggle("details-expanded");
+    button.setAttribute("aria-expanded", String(expanded));
+    button.setAttribute("aria-label", `${expanded ? "Masquer" : "Afficher"} les détails de ${row.querySelector(".shopping-item-name").textContent}`);
+    button.textContent = expanded ? "⌃" : "⌄";
   }));
   list.querySelectorAll("[data-remove-item]").forEach((button) => button.addEventListener("click", () => {
     shoppingItems = shoppingItems.filter((item) => item.id !== button.dataset.removeItem);
@@ -2596,6 +2646,8 @@ function renderShopping() {
     }
     const comparison = input.closest(".shopping-item").querySelector("[data-price-comparison]");
     if (comparison) comparison.outerHTML = getArticlePriceComparison(item);
+    const unitPriceBadge = input.closest(".shopping-item").querySelector("[data-unit-price-badge]");
+    if (unitPriceBadge) unitPriceBadge.outerHTML = getShoppingUnitPriceBadge(item);
     updateShoppingTotal();
   }));
   list.querySelectorAll("[data-item-package-quantity]").forEach((input) => input.addEventListener("change", () => {
@@ -2680,8 +2732,11 @@ function updateShoppingItemDetails(item, changes, control) {
     renderShopping();
     return false;
   }
-  const comparison = control.closest(".shopping-item").querySelector("[data-price-comparison]");
+  const row = control.closest(".shopping-item");
+  const comparison = row.querySelector("[data-price-comparison]");
   if (comparison) comparison.outerHTML = getArticlePriceComparison(item);
+  const unitPriceBadge = row.querySelector("[data-unit-price-badge]");
+  if (unitPriceBadge) unitPriceBadge.outerHTML = getShoppingUnitPriceBadge(item);
   updateShoppingTotal();
   return true;
 }
@@ -3346,6 +3401,16 @@ document.getElementById("planning-day-tabs").addEventListener("click", (event) =
   updatePlanningDaySelection();
 });
 
+document.getElementById("generate-planning-shopping").addEventListener("click", () => {
+  try {
+    rebuildPlanningShopping();
+    showToast("Liste de courses générée à partir du planning.");
+  } catch (error) {
+    console.error("Impossible de générer la liste de courses depuis le planning.", error);
+    showToast("La liste n’a pas pu être générée. Vérifiez l’espace de stockage.");
+  }
+});
+
 document.getElementById("weekly-plan").addEventListener("change", (event) => {
   const target = event.target;
   if (target.matches("[data-plan-recipe]")) {
@@ -3435,12 +3500,13 @@ onAuthStateChanged(auth, (user) => {
   const wasOwner = isOwner;
   isOwner = isOwnerEmail(user?.email);
   updateOwnerControls();
+  clearTimeout(privateShoppingSyncTimer);
+  privateShoppingSyncReadyUid = "";
   if (user) {
     loadPrivateShoppingData(user);
   } else {
     privateShoppingLoadGeneration += 1;
-    clearTimeout(privateShoppingSyncTimer);
-    setStoreSyncStatus("Prix et magasins enregistrés sur cet appareil.");
+    setStoreSyncStatus("Liste, prix et magasins enregistrés sur cet appareil.");
   }
   if (wasOwner !== isOwner && activeRecipeId) {
     const activeRecipe = recipes.find((item) => item.id === activeRecipeId);

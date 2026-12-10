@@ -177,7 +177,10 @@
           </summary>
           <div class="planning-day-tabs" id="planning-day-tabs" role="group" aria-label="Choisir le jour du planning"></div>
           <div class="weekly-plan" id="weekly-plan"></div>
-          <p class="planning-note">La liste de courses se met à jour automatiquement et reste enregistrée sur cet appareil.</p>
+          <div class="planning-generation">
+            <button id="generate-planning-shopping" class="button button-primary" type="button">Générer la liste de courses</button>
+          </div>
+          <p class="planning-note">Les ingrédients du planning sont ajoutés à la liste uniquement lorsque vous le demandez.</p>
         </details>
         <div class="shopping-layout">
           <div class="shopping-card">
@@ -196,7 +199,7 @@
               <button class="button button-primary" type="submit">Ajouter</button>
               <button id="cancel-add-store" class="text-button" type="button">Annuler</button>
             </form>
-            <p class="store-sync-status" id="store-sync-status" role="status" aria-live="polite">Prix et magasins enregistrés sur cet appareil.</p>
+            <p class="store-sync-status" id="store-sync-status" role="status" aria-live="polite">Liste, prix et magasins enregistrés sur cet appareil.</p>
             <p class="shopping-list-hint">Par rayon · cochez les articles au supermarché · renseignez le poids ou le volume pour comparer au kg ou au litre</p>
             <form class="shopping-add-form" id="shopping-form">
               <input name="item" maxlength="120" placeholder="Article (ou saisissez un code-barres)" aria-label="Nom de l’article">
