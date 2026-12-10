@@ -33,6 +33,12 @@ const db = getFirestore(firebaseApp);
 
 const STORAGE_KEY = "le-carnet-recettes-v1";
 const SHOPPING_KEY = "le-carnet-courses-v1";
+const WEEKLY_PLAN_KEY = "le-carnet-planning-v1";
+const HTML5_QR_CODE_URL = "https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js";
+const WEEK_DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
+const MEALS = [{ id: "midi", label: "Midi" }, { id: "soir", label: "Soir" }];
+const SHOPPING_AISLES = ["Fruits & légumes", "Boucherie & poissonnerie", "Produits frais", "Boulangerie", "Surgelés", "Boissons", "Épicerie", "Autres"];
+const INGREDIENT_QUANTITY_PATTERN = /^(\s*)(\d+\s+(?:\d+\/\d+|[¼½¾⅓⅔⅛⅜⅝⅞])|\d+[¼½¾⅓⅔⅛⅜⅝⅞]|\d+\/\d+|\d+(?:[.,]\d+)?|[¼½¾⅛⅜⅝⅞⅓⅔])(?=\s|[a-zA-ZÀ-ÿµμ%°]|$)/u;
 
 const starterRecipes = [
   {
@@ -75,6 +81,7 @@ const starterRecipes = [
 
 let recipes = loadJson(STORAGE_KEY, null);
 let shoppingItems = loadJson(SHOPPING_KEY, []);
+let weeklyPlan = loadJson(WEEKLY_PLAN_KEY, {});
 let selectedCategory = "Toutes";
 let selectedPhoto = "";
 let selectedImportPhoto = "";
@@ -86,16 +93,21 @@ let cloudRecipeSnapshotReceived = false;
 let localImportPending = false;
 let activeRecipeId = null;
 let stopReviewsListener = null;
+let html5QrCode = null;
+let html5QrCodeLoadPromise = null;
+let isProductScannerRunning = false;
+let productLookupPending = false;
 
 if (!Array.isArray(recipes)) {
   recipes = starterRecipes;
   saveRecipes();
 }
 if (!Array.isArray(shoppingItems)) shoppingItems = [];
+if (!weeklyPlan || typeof weeklyPlan !== "object" || Array.isArray(weeklyPlan)) weeklyPlan = {};
 let localRecipesForInitialSync = JSON.parse(JSON.stringify(recipes));
 
 const views = ["recipes", "add", "import", "shopping"];
-const viewLabels = { recipes: "MES RECETTES", add: "AJOUTER UNE RECETTE", import: "IMPORTER UNE RECETTE", shopping: "LISTE DE COURSES" };
+const viewLabels = { recipes: "MES RECETTES", add: "AJOUTER UNE RECETTE", import: "IMPORTER UNE RECETTE", shopping: "PLANNING & COURSES" };
 
 function loadJson(key, fallback) {
   try {
@@ -330,6 +342,12 @@ function startRecipeSync() {
     setSyncStatus(cloudHasRecipes ? "Synchronisé en direct" : "Carnet partagé prêt");
     updateOwnerControls();
     renderRecipes();
+    renderPlanning();
+    try {
+      rebuildPlanningShopping();
+    } catch (error) {
+      console.error("Impossible de recalculer la liste à partir du planning synchronisé.", error);
+    }
     if (activeRecipeId && document.getElementById("recipe-dialog").open) {
       const activeRecipe = recipes.find((item) => item.id === activeRecipeId);
       if (activeRecipe) refreshActiveRecipe(activeRecipe);
@@ -509,8 +527,7 @@ function formatIngredientQuantity(value) {
 }
 
 function scaleIngredient(ingredient, baseServings, targetServings) {
-  const quantityPattern = /^(\s*)(\d+\s+(?:\d+\/\d+|[¼½¾⅓⅔⅛⅜⅝⅞])|\d+[¼½¾⅓⅔⅛⅜⅝⅞]|\d+\/\d+|\d+(?:[.,]\d+)?|[¼½¾⅓⅔⅛⅜⅝⅞])(?=\s|[a-zA-ZÀ-ÿµμ%°]|$)/u;
-  const match = String(ingredient).match(quantityPattern);
+  const match = String(ingredient).match(INGREDIENT_QUANTITY_PATTERN);
   if (!match || !baseServings || !targetServings) return ingredient;
 
   const quantity = parseIngredientQuantity(match[2]);
@@ -565,6 +582,10 @@ function showToast(message) {
 
 function goTo(view) {
   if (!views.includes(view)) return;
+  if (view !== "shopping") {
+    document.getElementById("product-scanner-panel").classList.add("hidden");
+    if (isProductScannerRunning) stopProductScanner();
+  }
   if (["add", "import"].includes(view) && !isOwner) {
     setAdminPanelOpen(true);
     document.getElementById("owner-auth-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -576,7 +597,10 @@ function goTo(view) {
   document.querySelectorAll(".nav-link").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
   document.getElementById("breadcrumb-current").textContent = viewLabels[view];
   if (view === "recipes") renderRecipes();
-  if (view === "shopping") renderShopping();
+  if (view === "shopping") {
+    renderPlanning();
+    renderShopping();
+  }
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -1089,9 +1113,15 @@ async function saveEditedRecipe(event) {
     cloudSyncError = error;
     console.error("La recette a été enregistrée localement, mais sa synchronisation a échoué.", error);
   }
+  try {
+    rebuildPlanningShopping();
+  } catch (error) {
+    console.error("Impossible de recalculer les courses après la modification de la recette.", error);
+  }
   event.currentTarget.reset();
   document.getElementById("recipe-dialog").close();
   renderRecipes();
+  renderPlanning();
   renderShopping();
   openRecipe(recipe.id);
   showToast(cloudSyncError
@@ -1210,14 +1240,203 @@ function addRecipeIngredients(recipe) {
   showToast(newItems.length ? `${newItems.length} ingrédient${newItems.length > 1 ? "s ajoutés" : " ajouté"} à la liste.` : "Les quantités de cette recette ont été mises à jour.");
 }
 
+function normalizedIngredient(value) {
+  return String(value).trim().toLocaleLowerCase("fr")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/œ/g, "oe")
+    .replace(/[’']/g, " ").replace(/[.,;:]/g, " ").replace(/\s+/g, " ");
+}
+
+function shoppingAisle(value) {
+  const text = normalizedIngredient(value);
+  if (/\b(pommes?|citrons?|laitues?|salades?|basilics?|oignons?|ails?|tomates?|carottes?|courgettes?|poivrons?|legumes?|fruits?|champignons?|pomme de terre|avocats?|concombres?)\b/.test(text)) return "Fruits & légumes";
+  if (/\b(poulets?|boeufs?|porcs?|viandes?|poissons?|saumons?|thons?|crevettes?|jambons?|saucisses?|dindes?|agneaux?)\b/.test(text)) return "Boucherie & poissonnerie";
+  if (/\b(laits?|cremes?|beurres?|fromages?|yaourts?|oeufs?|parmesans?|chevres?|gruyeres?|mozzarellas?|œufs?)\b/.test(text)) return "Produits frais";
+  if (/\b(pains?|baguettes?|croissants?|brioches?|viennoiseries?)\b/.test(text)) return "Boulangerie";
+  if (/\b(surgel|glace)\b/.test(text)) return "Surgelés";
+  if (/\b(jus|eau|cafe|the|biere|vin|boisson)\b/.test(text)) return "Boissons";
+  if (/\b(farine|sucre|pates?|riz|huiles?|vinaigres?|sels?|poivres?|epices?|levures?|conserves?|lentilles?|pois chiche|noix|amandes?|chocolats?|miels?)\b/.test(text)) return "Épicerie";
+  return "Autres";
+}
+
+function plannedIngredientItems() {
+  const groupedIngredients = new Map();
+  const previousState = new Map(shoppingItems
+    .filter((item) => item.source === "planning")
+    .map((item) => [item.planKey, { checked: item.checked, price: item.price }]));
+
+  Object.values(weeklyPlan).forEach((slot) => {
+    if (!slot || !slot.recipeId) return;
+    const recipe = recipes.find((item) => item.id === slot.recipeId);
+    if (!recipe) return;
+    const servings = Number(slot.servings) || getBaseServings(recipe);
+    (recipe.ingredients || []).forEach((ingredient) => {
+      const scaled = scaleIngredient(ingredient, getBaseServings(recipe), servings).trim();
+      const quantityMatch = scaled.match(INGREDIENT_QUANTITY_PATTERN);
+      const quantity = quantityMatch ? parseIngredientQuantity(quantityMatch[2]) : null;
+      const description = quantityMatch ? scaled.slice(quantityMatch[0].length).trim() : scaled;
+      const planKey = normalizedIngredient(description);
+      if (!planKey) return;
+      const existing = groupedIngredients.get(planKey);
+      if (existing && quantity !== null && existing.quantity !== null) {
+        existing.quantity += quantity;
+      } else if (!existing) {
+        groupedIngredients.set(planKey, { quantity, description, text: scaled });
+      }
+    });
+  });
+
+  return Array.from(groupedIngredients.entries()).map(([planKey, ingredient]) => {
+    const previous = previousState.get(planKey);
+    return {
+      id: crypto.randomUUID(),
+      text: ingredient.quantity === null
+        ? ingredient.text
+        : `${formatIngredientQuantity(ingredient.quantity)} ${ingredient.description}`,
+      checked: Boolean(previous && previous.checked),
+      price: previous ? previous.price : "",
+      source: "planning",
+      planKey
+    };
+  });
+}
+
+function saveWeeklyPlan() {
+  try {
+    localStorage.setItem(WEEKLY_PLAN_KEY, JSON.stringify(weeklyPlan));
+  } catch (error) {
+    console.error("Impossible d’enregistrer le planning des repas.", error);
+    showToast("Impossible d’enregistrer le planning sur cet appareil.");
+    throw error;
+  }
+}
+
+function rebuildPlanningShopping() {
+  const previousShoppingItems = shoppingItems;
+  shoppingItems = [
+    ...shoppingItems.filter((item) => item.source !== "planning"),
+    ...plannedIngredientItems()
+  ];
+  try {
+    saveShopping();
+  } catch (error) {
+    shoppingItems = previousShoppingItems;
+    throw error;
+  }
+  renderShopping();
+}
+
+function updatePlanningSlot(slotId, slot) {
+  const previousPlan = weeklyPlan;
+  const previousShoppingItems = shoppingItems;
+  weeklyPlan = { ...weeklyPlan };
+  if (slot) weeklyPlan[slotId] = slot;
+  else delete weeklyPlan[slotId];
+
+  try {
+    saveWeeklyPlan();
+    rebuildPlanningShopping();
+    renderPlanning();
+  } catch (error) {
+    weeklyPlan = previousPlan;
+    shoppingItems = previousShoppingItems;
+    try {
+      localStorage.setItem(WEEKLY_PLAN_KEY, JSON.stringify(weeklyPlan));
+    } catch (rollbackError) {
+      console.error("Impossible de rétablir le planning précédent.", rollbackError);
+    }
+    renderPlanning();
+    renderShopping();
+  }
+}
+
+function renderPlanning() {
+  const container = document.getElementById("weekly-plan");
+  if (!container) return;
+  container.innerHTML = WEEK_DAYS.map((day) => `
+    <section class="plan-day" aria-label="${day}">
+      <h3>${day}</h3>
+      ${MEALS.map((meal) => {
+        const slotId = `${day}-${meal.id}`;
+        const slot = weeklyPlan[slotId] || {};
+        const recipe = recipes.find((item) => item.id === slot.recipeId);
+        const servings = Number(slot.servings) || (recipe ? getBaseServings(recipe) : 2);
+        const unavailableOption = slot.recipeId && !recipe
+          ? `<option value="${escapeHtml(slot.recipeId)}" selected>Recette indisponible</option>`
+          : "";
+        return `
+          <div class="plan-slot">
+            <label class="field-label">${meal.label}
+              <select data-plan-recipe="${slotId}" aria-label="${meal.label} — ${day}">
+                <option value="">Choisir une recette…</option>
+                ${unavailableOption}
+                ${recipes.map((item) => `<option value="${escapeHtml(item.id)}" ${item.id === slot.recipeId ? "selected" : ""}>${escapeHtml(item.title)}</option>`).join("")}
+              </select>
+            </label>
+            <label class="field-label">Personnes
+              <input data-plan-servings="${slotId}" type="number" min="1" max="100" step="1" value="${servings}" ${recipe ? "" : "disabled"} aria-label="Nombre de personnes — ${meal.label}, ${day}">
+            </label>
+          </div>`;
+      }).join("")}
+    </section>`).join("");
+}
+
+function copyShoppingList() {
+  const remaining = shoppingItems.filter((item) => !item.checked);
+  if (!remaining.length) {
+    showToast("Aucun article restant à copier.");
+    return;
+  }
+  const text = SHOPPING_AISLES.map((aisle) => {
+    const items = remaining.filter((item) => (item.aisle || shoppingAisle(item.text)) === aisle);
+    return items.length ? `${aisle}\n${items.map((item) => `☐ ${item.text}`).join("\n")}` : "";
+  }).filter(Boolean).join("\n\n");
+
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(
+      () => showToast("Liste copiée : vous pouvez la coller dans WhatsApp ou Messenger."),
+      (error) => {
+        console.error("Impossible de copier la liste de courses.", error);
+        showToast("Copie impossible. Vérifiez les autorisations du navigateur.");
+      }
+    );
+    return;
+  }
+
+  const temporaryInput = document.createElement("textarea");
+  temporaryInput.value = text;
+  temporaryInput.setAttribute("readonly", "");
+  temporaryInput.style.position = "fixed";
+  temporaryInput.style.opacity = "0";
+  document.body.appendChild(temporaryInput);
+  let copied = false;
+  try {
+    temporaryInput.select();
+    copied = document.execCommand("copy");
+  } catch (error) {
+    console.error("Impossible de copier la liste de courses.", error);
+  } finally {
+    temporaryInput.remove();
+  }
+  if (copied) showToast("Liste copiée : vous pouvez la coller dans WhatsApp ou Messenger.");
+  else showToast("Copie impossible. Sélectionnez la liste et copiez-la manuellement.");
+}
+
 function renderShopping() {
   const list = document.getElementById("shopping-list");
-  list.innerHTML = shoppingItems.map((item) => `
-    <li class="shopping-item${item.checked ? " checked" : ""}">
-      <input type="checkbox" data-toggle-item="${escapeHtml(item.id)}" ${item.checked ? "checked" : ""} aria-label="Cocher ${escapeHtml(item.text)}">
-      <span>${escapeHtml(item.text)}</span>
-      <button class="remove-item" data-remove-item="${escapeHtml(item.id)}" aria-label="Supprimer ${escapeHtml(item.text)}">×</button>
-    </li>`).join("");
+  const groupedItems = SHOPPING_AISLES.map((aisle) => ({
+    aisle,
+    items: shoppingItems.filter((item) => (item.aisle || shoppingAisle(item.text)) === aisle)
+  })).filter((group) => group.items.length);
+  list.innerHTML = groupedItems.map(({ aisle, items }) => `
+    <li class="shopping-aisle-heading">${aisle}</li>
+    ${items.map((item) => `
+      <li class="shopping-item${item.checked ? " checked" : ""}">
+        <input type="checkbox" data-toggle-item="${escapeHtml(item.id)}" ${item.checked ? "checked" : ""} aria-label="Cocher ${escapeHtml(item.text)}">
+        <span>${escapeHtml(item.text)}</span>
+        <input class="shopping-item-price" data-item-price="${escapeHtml(item.id)}" type="number" min="0" step="0.01" inputmode="decimal" value="${item.price === "" || item.price == null ? "" : escapeHtml(item.price)}" placeholder="€" aria-label="Prix en euros pour ${escapeHtml(item.text)}">
+        <button class="remove-item" data-remove-item="${escapeHtml(item.id)}" aria-label="Supprimer ${escapeHtml(item.text)}">×</button>
+      </li>`).join("")}`).join("");
   list.querySelectorAll("[data-toggle-item]").forEach((input) => input.addEventListener("change", () => {
     const item = shoppingItems.find((entry) => entry.id === input.dataset.toggleItem);
     if (item) item.checked = input.checked;
@@ -1229,6 +1448,19 @@ function renderShopping() {
     saveShopping();
     renderShopping();
   }));
+  list.querySelectorAll("[data-item-price]").forEach((input) => input.addEventListener("input", () => {
+    const item = shoppingItems.find((entry) => entry.id === input.dataset.itemPrice);
+    if (!item) return;
+    const previousPrice = item.price;
+    item.price = input.value === "" ? "" : Number(input.value);
+    try {
+      saveShopping();
+    } catch (error) {
+      item.price = previousPrice;
+      input.value = previousPrice == null || previousPrice === "" ? "" : String(previousPrice);
+    }
+    updateShoppingTotal();
+  }));
   const checkedCount = shoppingItems.filter((item) => item.checked).length;
   document.getElementById("shopping-count").textContent = shoppingItems.filter((item) => !item.checked).length;
   document.getElementById("shopping-progress").textContent = shoppingItems.length
@@ -1236,6 +1468,189 @@ function renderShopping() {
     : "Votre liste est prête à être remplie.";
   document.getElementById("shopping-empty").classList.toggle("hidden", shoppingItems.length !== 0);
   list.classList.toggle("hidden", shoppingItems.length === 0);
+  updateShoppingTotal();
+}
+
+function setProductScannerStatus(message) {
+  document.getElementById("product-scanner-status").textContent = message;
+}
+
+async function stopProductScanner() {
+  if (!html5QrCode || !isProductScannerRunning) return true;
+  try {
+    await html5QrCode.stop();
+    isProductScannerRunning = false;
+    return true;
+  } catch (error) {
+    console.error("Impossible d’arrêter le scanner caméra.", error);
+    setProductScannerStatus("Impossible d’arrêter la caméra. Vérifiez les permissions du navigateur.");
+    showToast("La caméra n’a pas pu être arrêtée.");
+    return false;
+  }
+}
+
+async function lookupScannedProduct(barcode) {
+  if (shoppingItems.some((item) => item.barcode === barcode)) {
+    setProductScannerStatus("Cet article est déjà dans votre liste.");
+    showToast("Cet article est déjà dans la liste de courses.");
+    return false;
+  }
+
+  const url = `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(barcode)}.json?fields=product_name,product_name_fr,generic_name_fr,brands,categories_tags`;
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Open Food Facts a répondu ${response.status}.`);
+  const result = await response.json();
+  const product = result.product;
+  const title = String(product?.product_name_fr || product?.product_name || product?.generic_name_fr || "").trim();
+  if (result.status !== 1 || !title) {
+    setProductScannerStatus("Produit introuvable dans Open Food Facts. Ajoutez-le manuellement.");
+    showToast("Produit introuvable dans Open Food Facts. Vous pouvez l’ajouter manuellement.");
+    return false;
+  }
+
+  const brand = String(product.brands || "").split(",")[0].trim();
+  const text = brand && !title.toLocaleLowerCase("fr").includes(brand.toLocaleLowerCase("fr"))
+    ? `${title} — ${brand}`
+    : title;
+  const previousShoppingItems = shoppingItems;
+  shoppingItems = [...shoppingItems, {
+    id: crypto.randomUUID(),
+    text,
+    checked: false,
+    price: "",
+    barcode,
+    aisle: shoppingAisle(`${text} ${Array.isArray(product.categories_tags) ? product.categories_tags.join(" ") : ""}`)
+  }];
+  try {
+    saveShopping();
+  } catch {
+    shoppingItems = previousShoppingItems;
+    setProductScannerStatus("Produit reconnu, mais impossible de l’enregistrer dans la liste.");
+    return false;
+  }
+  renderShopping();
+  setProductScannerStatus(`${text} ajouté à la liste. Renseignez son prix en euros.`);
+  showToast("Article reconnu et ajouté à la liste.");
+  return true;
+}
+
+async function handleScannedBarcode(decodedText) {
+  if (productLookupPending) return;
+  productLookupPending = true;
+  if (!await stopProductScanner()) {
+    productLookupPending = false;
+    return;
+  }
+  const barcode = String(decodedText || "").trim().replace(/\s/g, "");
+  if (!/^\d{8,14}$/.test(barcode)) {
+    setProductScannerStatus("Code-barres non reconnu. Scannez un code EAN/UPC.");
+    showToast("Ce code n’est pas un code-barres produit compatible.");
+    productLookupPending = false;
+    return;
+  }
+  setProductScannerStatus("Code détecté. Recherche dans Open Food Facts…");
+  try {
+    await lookupScannedProduct(barcode);
+  } catch (error) {
+    console.error("La recherche du produit dans Open Food Facts a échoué.", error);
+    setProductScannerStatus("Recherche indisponible. Vérifiez votre connexion puis réessayez.");
+    showToast("Open Food Facts est indisponible. Réessayez ou ajoutez l’article manuellement.");
+  } finally {
+    productLookupPending = false;
+  }
+}
+
+function loadHtml5Qrcode() {
+  if (window.Html5Qrcode) return Promise.resolve(window.Html5Qrcode);
+  if (html5QrCodeLoadPromise) return html5QrCodeLoadPromise;
+  html5QrCodeLoadPromise = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = HTML5_QR_CODE_URL;
+    script.async = true;
+    script.onload = () => {
+      if (window.Html5Qrcode) resolve(window.Html5Qrcode);
+      else {
+        html5QrCodeLoadPromise = null;
+        reject(new Error("La bibliothèque html5-qrcode ne fournit pas son scanner."));
+      }
+    };
+    script.onerror = () => {
+      html5QrCodeLoadPromise = null;
+      reject(new Error("La bibliothèque html5-qrcode n’a pas pu être téléchargée."));
+    };
+    document.head.appendChild(script);
+  });
+  return html5QrCodeLoadPromise;
+}
+
+async function startProductScanner() {
+  const panel = document.getElementById("product-scanner-panel");
+  const button = document.getElementById("start-product-scan");
+  panel.classList.remove("hidden");
+  button.disabled = true;
+  if (!window.isSecureContext) {
+    setProductScannerStatus("La caméra nécessite une page HTTPS ou localhost.");
+    showToast("Le scan caméra nécessite une connexion HTTPS.");
+    button.disabled = false;
+    return;
+  }
+  try {
+    const Html5Qrcode = await loadHtml5Qrcode();
+    if (!document.getElementById("view-shopping").classList.contains("active")) return;
+    if (!html5QrCode) html5QrCode = new Html5Qrcode("product-scanner-reader");
+    if (isProductScannerRunning) return;
+    setProductScannerStatus("Autorisez l’accès à la caméra pour scanner un code-barres.");
+    await html5QrCode.start(
+      { facingMode: "environment" },
+      { fps: 10, qrbox: { width: 250, height: 150 } },
+      handleScannedBarcode,
+      () => {}
+    );
+    isProductScannerRunning = true;
+    if (!document.getElementById("view-shopping").classList.contains("active")) {
+      await stopProductScanner();
+      panel.classList.add("hidden");
+      return;
+    }
+    setProductScannerStatus("Caméra active. Placez le code-barres dans le cadre.");
+  } catch (error) {
+    console.error("Impossible de démarrer le scanner caméra.", error);
+    const libraryFailed = /html5-qrcode/i.test(String(error?.message || ""));
+    setProductScannerStatus(error?.name === "NotAllowedError"
+      ? "Accès caméra refusé. Autorisez la caméra dans les réglages du navigateur."
+      : libraryFailed
+        ? "Le scanner n’a pas pu être chargé. Vérifiez votre connexion puis réessayez."
+        : `Caméra indisponible : ${String(error?.message || "vérifiez les permissions")}`);
+    showToast(error?.name === "NotAllowedError"
+      ? "Autorisez l’accès caméra dans les réglages du navigateur."
+      : libraryFailed
+        ? "La bibliothèque de scan est indisponible. Réessayez plus tard."
+        : "Impossible de démarrer la caméra. Vérifiez HTTPS et les permissions.");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function getShoppingItemPrice(item) {
+  if (item.price === "" || item.price == null) return null;
+  const price = Number(String(item.price).replace(",", "."));
+  return Number.isFinite(price) && price >= 0 ? price : null;
+}
+
+function updateShoppingTotal() {
+  const prices = shoppingItems.map(getShoppingItemPrice).filter((price) => price !== null);
+  const total = prices.reduce((sum, price) => sum + price, 0);
+  document.getElementById("shopping-total").textContent = new Intl.NumberFormat("fr-FR", {
+    style: "currency",
+    currency: "EUR"
+  }).format(total);
+  const itemCount = shoppingItems.length;
+  const note = prices.length
+    ? `Prix renseigné pour ${prices.length} article${prices.length > 1 ? "s" : ""} sur ${itemCount}.`
+    : itemCount
+      ? "Renseignez le prix de vos articles pour estimer le panier."
+      : "Ajoutez les prix pour estimer le montant avant la caisse.";
+  document.getElementById("shopping-total-note").textContent = note;
 }
 
 function linesFrom(text) {
@@ -1418,12 +1833,55 @@ document.getElementById("shopping-form").addEventListener("submit", (event) => {
   const data = new FormData(event.currentTarget);
   const text = String(data.get("item")).trim();
   if (!text) return;
-  shoppingItems.push({ id: crypto.randomUUID(), text, checked: false });
+  const rawPrice = String(data.get("price") || "").trim();
+  const price = rawPrice ? Number(rawPrice.replace(",", ".")) : "";
+  if (rawPrice && (!Number.isFinite(price) || price < 0)) {
+    showToast("Indiquez un prix valide, égal ou supérieur à 0 €.");
+    return;
+  }
+  shoppingItems.push({ id: crypto.randomUUID(), text, checked: false, price });
   saveShopping();
   event.currentTarget.reset();
   renderShopping();
 });
 
+document.getElementById("start-product-scan").addEventListener("click", startProductScanner);
+document.getElementById("stop-product-scan").addEventListener("click", async () => {
+  const stopped = await stopProductScanner();
+  if (stopped) document.getElementById("product-scanner-panel").classList.add("hidden");
+});
+
+document.getElementById("weekly-plan").addEventListener("change", (event) => {
+  const target = event.target;
+  if (target.matches("[data-plan-recipe]")) {
+    const slotId = target.dataset.planRecipe;
+    const previousSlot = weeklyPlan[slotId];
+    if (!target.value) {
+      updatePlanningSlot(slotId, null);
+      return;
+    }
+    const recipe = recipes.find((item) => item.id === target.value);
+    if (!recipe) return;
+    const servings = previousSlot?.recipeId === recipe.id
+      ? Number(previousSlot.servings) || getBaseServings(recipe)
+      : getBaseServings(recipe);
+    updatePlanningSlot(slotId, { recipeId: recipe.id, servings });
+    return;
+  }
+  if (target.matches("[data-plan-servings]")) {
+    const slotId = target.dataset.planServings;
+    const currentSlot = weeklyPlan[slotId];
+    const servings = Number(target.value);
+    if (!currentSlot || !Number.isInteger(servings) || servings < 1 || servings > 100) {
+      showToast("Indiquez un nombre de personnes compris entre 1 et 100.");
+      renderPlanning();
+      return;
+    }
+    updatePlanningSlot(slotId, { ...currentSlot, servings });
+  }
+});
+
+document.getElementById("copy-shopping-list").addEventListener("click", copyShoppingList);
 document.getElementById("clear-checked").addEventListener("click", () => {
   shoppingItems = shoppingItems.filter((item) => !item.checked);
   saveShopping();
@@ -1490,4 +1948,5 @@ onAuthStateChanged(auth, (user) => {
 startRecipeSync();
 
 renderRecipes();
+renderPlanning();
 renderShopping();

@@ -138,10 +138,44 @@ h1 em { color: #628364; font-weight: 500; }
 .shopping-add-form input:focus { border-color: #85a085; }.shopping-add-form button { width: 37px; border: 0; border-radius: 6px; color: white; background: var(--green); font-size: 20px; }
 .shopping-list { display: grid; gap: 1px; margin: 0; padding: 0; list-style: none; }
 .shopping-item { display: flex; min-height: 42px; align-items: center; gap: 11px; border-bottom: 1px solid #f1f0eb; color: #465249; font-size: 12px; }
-.shopping-item input { width: 15px; height: 15px; accent-color: var(--green); }.shopping-item.checked span { color: #a1a69f; text-decoration: line-through; }
+.shopping-item input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--green); }.shopping-item > span { flex: 1; min-width: 0; }.shopping-item.checked span { color: #a1a69f; text-decoration: line-through; }
 .remove-item { margin-left: auto; padding: 5px; border: 0; color: #a2a79f; background: transparent; font-size: 16px; }.remove-item:hover { color: #b46351; }
 .shopping-empty { padding: 29px 10px 19px; color: #8b938a; text-align: center; }.shopping-empty > span { font-size: 28px; }.shopping-empty p { margin: 9px 0 10px; font-size: 11px; line-height: 1.6; }
 .shopping-tip { padding: 20px; border-radius: 9px; background: #eaf0e6; }.shopping-tip > span { color: #749076; font-size: 20px; }.shopping-tip h3 { margin: 11px 0 7px; font-family: var(--serif); font-size: 17px; }.shopping-tip p { margin: 0 0 15px; color: #788478; font-size: 10px; line-height: 1.6; }.shopping-tip .button { min-height: 34px; }
+.planning-card { max-width: 1000px; margin: 0 0 22px; padding: 22px 24px; border: 1px solid var(--line); border-radius: 10px; background: var(--white); }
+.planning-card-head { padding-bottom: 16px; border-bottom: 1px solid #efeee8; }
+.planning-card-head h2 { margin: 0 0 5px; font-family: var(--serif); font-size: 22px; font-weight: 600; }
+.planning-card-head p, .planning-note { margin: 0; color: #929890; font-size: 11px; }
+.weekly-plan { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding-top: 16px; }
+.plan-day { min-width: 0; padding: 13px; border: 1px solid #efeee8; border-radius: 8px; background: #fffefa; }
+.plan-day h3 { margin: 0 0 10px; color: #48604a; font-family: var(--serif); font-size: 16px; }
+.plan-slot { display: grid; grid-template-columns: minmax(0, 1fr) 83px; gap: 8px; align-items: end; padding: 8px 0; border-top: 1px solid #f1f0eb; }
+.plan-slot .field-label { min-width: 0; gap: 5px; color: #788278; font-size: 10px; }
+.plan-slot select, .plan-slot input { width: 100%; min-width: 0; padding: 8px 7px; border: 1px solid #e3e5de; border-radius: 5px; outline: 0; color: #344139; background: #fff; font-size: 10px; }
+.plan-slot select:focus, .plan-slot input:focus { border-color: #85a085; }
+.planning-note { padding-top: 12px; font-size: 10px; }
+.shopping-card-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 11px; }
+.shopping-card-actions .button { min-height: 32px; padding: 0 10px; font-size: 10px; }
+.shopping-list-hint { margin: 13px 0 -7px; color: #929890; font-size: 10px; }
+.shopping-aisle-heading { padding: 14px 0 6px; border-bottom: 1px solid #efeee8; color: #718071; font-size: 9px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; list-style: none; }
+.share-note { margin-top: 16px !important; padding-top: 13px; border-top: 1px solid #dce5d8; }
+.shopping-price-entry { display: grid; gap: 4px; color: #788278; font-size: 9px; font-weight: 700; }
+.shopping-price-entry input { width: 82px; min-width: 0; padding: 9px 7px; border: 1px solid #e3e5de; border-radius: 6px; outline: 0; font-size: 11px; }
+.shopping-price-entry input:focus, .shopping-item-price:focus { border-color: #85a085; }
+.scanner-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: -5px 0 14px; }
+.scanner-actions .button { min-height: 34px; }
+.scanner-actions > span { color: #929890; font-size: 10px; }
+.product-scanner-panel { margin: 0 0 17px; padding: 13px; border: 1px solid #e8e7e0; border-radius: 8px; background: #fafaf7; }
+.scanner-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.scanner-panel-head p { margin: 0; color: #647365; font-size: 11px; }
+#product-scanner-reader { max-width: 520px; margin: 0 auto; overflow: hidden; border-radius: 6px; }
+#product-scanner-reader video { object-fit: cover; }
+.shopping-item-price { width: 88px; min-width: 65px; height: 30px; padding: 7px 6px; border: 1px solid #e3e5de; border-radius: 5px; outline: 0; color: #445247; background: #fff; font-size: 10px; text-align: right; }
+.shopping-total { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 17px; padding: 14px 0 2px; border-top: 1px solid #e9e8e1; }
+.shopping-total > div { display: grid; gap: 4px; }
+.shopping-total strong { color: #34443a; font-family: var(--serif); font-size: 16px; }
+.shopping-total small { color: #929890; font-size: 9px; }
+.shopping-total output { color: var(--green-dark); font-family: var(--serif); font-size: 22px; font-weight: 600; white-space: nowrap; }
 .recipe-dialog { position: relative; width: min(620px, calc(100% - 28px)); max-height: min(85vh, 850px); padding: 0; overflow: auto; border: 0; border-radius: 12px; color: var(--ink); background: var(--white); box-shadow: 0 20px 80px #17221645; }
 .recipe-dialog::backdrop { background: #16231bb8; backdrop-filter: blur(2px); }
 .owner-auth-panel { display: grid; gap: 11px; margin-top: 12px; padding: 14px 12px; border: 1px solid #e8e7e0; border-radius: 9px; background: #fafaf7; }
@@ -186,4 +220,11 @@ h1 em { color: #628364; font-weight: 500; }
   .main-nav { display: grid; width: 100%; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; }
   .nav-link { width: 100%; min-width: 0; padding: 7px 3px; }
   .owner-auth-panel { margin-top: 7px; }
+}
+@media (max-width: 520px) {
+  .planning-card { padding: 18px 14px; }
+  .weekly-plan { grid-template-columns: 1fr; gap: 9px; }
+  .plan-day { padding: 10px; }
+  .shopping-card-head { align-items: flex-start; gap: 10px; }
+  .shopping-card-actions { flex-direction: column; align-items: flex-end; gap: 4px; }
 }
