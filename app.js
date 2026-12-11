@@ -136,6 +136,7 @@ let isLoyaltyScannerRunning = false;
 let isLoyaltyScannerStarting = false;
 let loyaltyBarcodeLoadPromise = null;
 let loyaltyLookupPending = false;
+let sharedRecipeTargetPending = false;
 let pendingCatalogPhoto = "";
 let catalogSourceFile = null;
 let catalogPhotoExcluded = false;
@@ -566,6 +567,128 @@ function safeUrl(value) {
     return ["http:", "https:"].includes(url.protocol) ? url.href : "";
   } catch {
     return "";
+  }
+}
+
+function findRecipeJsonLd(value) {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const recipe = findRecipeJsonLd(item);
+      if (recipe) return recipe;
+    }
+    return null;
+  }
+  if (!value || typeof value !== "object") return null;
+  const types = Array.isArray(value["@type"]) ? value["@type"] : [value["@type"]];
+  if (types.some((type) => typeof type === "string" && type.split("/").pop() === "Recipe")) return value;
+  return findRecipeJsonLd(value["@graph"]);
+}
+
+function recipeInstructionLines(instructions) {
+  if (typeof instructions === "string") return [instructions.trim()].filter(Boolean);
+  if (Array.isArray(instructions)) return instructions.flatMap(recipeInstructionLines);
+  if (!instructions || typeof instructions !== "object") return [];
+  if (instructions.itemListElement) return recipeInstructionLines(instructions.itemListElement);
+  if (instructions.steps) return recipeInstructionLines(instructions.steps);
+  return recipeInstructionLines(instructions.text || instructions.name || "");
+}
+
+function recipeImageUrl(image, baseUrl) {
+  if (Array.isArray(image)) return recipeImageUrl(image[0], baseUrl);
+  if (image && typeof image === "object") return recipeImageUrl(image.url || image.contentUrl, baseUrl);
+  if (typeof image !== "string" || !image.trim()) return "";
+  try {
+    return safeUrl(new URL(image, baseUrl).href);
+  } catch {
+    return "";
+  }
+}
+
+function parseRecipeDuration(value) {
+  if (typeof value !== "string") return null;
+  const match = value.match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/i);
+  if (!match) return null;
+  const minutes = Number(match[1] || 0) * 60 + Number(match[2] || 0) + (Number(match[3] || 0) >= 30 ? 1 : 0);
+  return Number.isInteger(minutes) && minutes >= 0 && minutes <= 1440 ? minutes : null;
+}
+
+function applySharedRecipeData(recipe, sourceUrl) {
+  const form = document.getElementById("recipe-form");
+  if (recipe.name) form.elements.namedItem("title").value = String(recipe.name).slice(0, 90);
+  if (recipe.description) form.elements.namedItem("description").value = String(recipe.description).slice(0, 240);
+  if (Array.isArray(recipe.recipeIngredient) && recipe.recipeIngredient.length) {
+    form.elements.namedItem("ingredients").value = recipe.recipeIngredient
+      .filter((ingredient) => typeof ingredient === "string" && ingredient.trim())
+      .join("\n");
+  }
+  const instructions = recipeInstructionLines(recipe.recipeInstructions);
+  if (instructions.length) form.elements.namedItem("instructions").value = instructions.join("\n");
+
+  const photo = recipeImageUrl(recipe.image, sourceUrl);
+  if (photo) {
+    form.elements.namedItem("photoUrl").value = photo;
+    setPhotoPreview(document.getElementById("photo-preview"), photo);
+  }
+  const prepTime = parseRecipeDuration(recipe.prepTime);
+  if (prepTime !== null) form.elements.namedItem("prepTime").value = prepTime;
+  const cookTime = parseRecipeDuration(recipe.cookTime);
+  if (cookTime !== null) form.elements.namedItem("cookTime").value = cookTime;
+  const servings = Array.isArray(recipe.recipeYield) ? recipe.recipeYield[0] : recipe.recipeYield;
+  const servingsMatch = String(servings || "").match(/\d+/);
+  if (servingsMatch && Number(servingsMatch[0]) >= 1 && Number(servingsMatch[0]) <= 30) {
+    form.elements.namedItem("servings").value = servingsMatch[0];
+  }
+}
+
+async function fetchSharedRecipe(url) {
+  const endpoint = `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`;
+  const response = await fetch(endpoint);
+  if (!response.ok) throw new Error(`Le service d’import a répondu (${response.status}).`);
+  const html = await response.text();
+  if (html.length > 5_000_000) throw new Error("La page de recette est trop volumineuse.");
+  const page = new DOMParser().parseFromString(html, "text/html");
+  for (const script of page.querySelectorAll('script[type="application/ld+json"]')) {
+    try {
+      const recipe = findRecipeJsonLd(JSON.parse(script.textContent));
+      if (recipe) return recipe;
+    } catch (error) {
+      console.warn("Un bloc JSON-LD de la page partagée est invalide.", error);
+    }
+  }
+  throw new Error("Aucune recette Schema.org exploitable n’a été trouvée sur cette page.");
+}
+
+async function initializeShareTarget() {
+  const params = new URLSearchParams(window.location.search);
+  const title = params.get("title")?.trim() || "";
+  const text = params.get("text")?.trim() || "";
+  const sharedUrl = safeUrl(params.get("url") || "")
+    || safeUrl(text.match(/https?:\/\/\S+/i)?.[0] || "");
+  if (!title && !text && !sharedUrl) return;
+
+  const form = document.getElementById("recipe-form");
+  form.reset();
+  selectedPhoto = "";
+  resetPhotoPreview(document.getElementById("photo-preview"));
+  form.elements.namedItem("title").value = (title || text.replace(/https?:\/\/\S+/ig, "").trim()).slice(0, 90);
+  if (sharedUrl) form.elements.namedItem("sourceUrl").value = sharedUrl;
+  sharedRecipeTargetPending = !isOwner;
+  goTo("add");
+  window.history.replaceState({}, "", `${window.location.pathname}${window.location.hash}`);
+
+  if (sharedUrl) {
+    try {
+      const recipe = await fetchSharedRecipe(sharedUrl);
+      applySharedRecipeData(recipe, sharedUrl);
+      form.elements.namedItem("sourceUrl").value = sharedUrl;
+      if (!title && !recipe.name && text) {
+        form.elements.namedItem("title").value = text.replace(/https?:\/\/\S+/ig, "").trim().slice(0, 90);
+      }
+      showToast("Recette récupérée : vérifiez les informations avant de l’enregistrer.");
+    } catch (error) {
+      console.error("Impossible de récupérer automatiquement la recette partagée.", error);
+      showToast("Lien ajouté au formulaire, mais la recette n’a pas pu être extraite automatiquement.");
+    }
   }
 }
 
@@ -3151,13 +3274,17 @@ document.getElementById("recipe-form").addEventListener("submit", async (event) 
   event.preventDefault();
   const data = Object.fromEntries(new FormData(event.currentTarget).entries());
   if (!hasValidVideoUrl(data)) return;
+  if (data.sourceUrl && !safeUrl(data.sourceUrl)) {
+    showToast("Le lien doit commencer par http:// ou https://.");
+    return;
+  }
   const photoUrl = data.photoUrl.trim();
   const photo = photoUrl ? safeUrl(photoUrl) : selectedPhoto;
   if (photoUrl && !photo) {
     showToast("Collez une URL d’image valide en http ou https.");
     return;
   }
-  const recipe = makeRecipe(data, { photo });
+  const recipe = makeRecipe(data, { photo, sourceUrl: safeUrl(data.sourceUrl) });
   recipes.unshift(recipe);
   const { cloudSyncFailed, localCacheFailed, cloudSyncError } = await persistNewRecipe(recipe);
   event.currentTarget.reset();
@@ -3660,6 +3787,10 @@ onAuthStateChanged(auth, (user) => {
   const wasOwner = isOwner;
   isOwner = isOwnerEmail(user?.email);
   updateOwnerControls();
+  if (isOwner && sharedRecipeTargetPending) {
+    sharedRecipeTargetPending = false;
+    goTo("add");
+  }
   clearTimeout(privateShoppingSyncTimer);
   privateShoppingSyncReadyUid = "";
   if (user) {
@@ -3682,3 +3813,4 @@ renderRecipes();
 renderPlanning();
 renderShopping();
 goTo(getSavedActiveView());
+initializeShareTarget();
