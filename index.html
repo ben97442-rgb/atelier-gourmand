@@ -212,21 +212,37 @@
               <input id="catalog-camera-input" class="catalog-file-input" type="file" accept="image/*" capture="environment" aria-label="Prendre une photo du catalogue">
               <button id="select-catalog-file" class="button button-outline" type="button">Choisir une image ou un PDF</button>
               <input id="catalog-file-input" class="catalog-file-input" type="file" accept="image/*,application/pdf,.pdf" aria-label="Choisir une image ou un catalogue PDF">
-              <span>La photo est réduite avant la lecture pour limiter la mémoire utilisée sur mobile.</span>
+              <span>Une miniature légère de la page peut être jointe à chaque promo.</span>
             </div>
             <section id="catalog-photo-panel" class="catalog-photo-panel hidden" aria-label="Aperçu de l’offre">
               <p id="catalog-photo-status" class="catalog-photo-status" role="status" aria-live="polite"></p>
               <div id="catalog-image-viewer" class="catalog-image-viewer hidden">
-                <img id="catalog-source-image" alt="Image du catalogue sélectionné">
+                <div class="catalog-zoom-toolbar" aria-label="Zoom de l’image du catalogue">
+                  <button id="catalog-image-zoom-out" class="button button-outline" type="button" aria-label="Dézoomer l’image">−</button>
+                  <output id="catalog-image-zoom-status">100 %</output>
+                  <button id="catalog-image-zoom-in" class="button button-outline" type="button" aria-label="Zoomer l’image">＋</button>
+                  <button id="catalog-image-zoom-reset" class="text-button" type="button">Ajuster</button>
+                </div>
+                <div id="catalog-image-frame" class="catalog-image-frame">
+                  <img id="catalog-source-image" alt="Image du catalogue sélectionné">
+                </div>
               </div>
               <div id="catalog-pdf-viewer" class="catalog-pdf-viewer hidden">
                 <div class="catalog-pdf-toolbar">
                   <button id="catalog-pdf-previous" class="button button-outline" type="button" disabled>← Page précédente</button>
                   <span id="catalog-pdf-page-status" role="status" aria-live="polite">Page 1</span>
                   <button id="catalog-pdf-next" class="button button-outline" type="button" disabled>Page suivante →</button>
+                  <div class="catalog-zoom-controls" aria-label="Zoom du catalogue PDF">
+                    <button id="catalog-pdf-zoom-out" class="button button-outline" type="button" aria-label="Dézoomer le PDF">−</button>
+                    <output id="catalog-pdf-zoom-status">100 %</output>
+                    <button id="catalog-pdf-zoom-in" class="button button-outline" type="button" aria-label="Zoomer le PDF">＋</button>
+                    <button id="catalog-pdf-zoom-reset" class="text-button" type="button">Ajuster</button>
+                  </div>
                 </div>
-                <canvas id="catalog-pdf-canvas" aria-label="Page actuelle du catalogue PDF"></canvas>
-                <button id="add-catalog-pdf-page" class="button button-primary catalog-pdf-add" type="button" disabled>Préremplir la promo depuis cette page</button>
+                <div id="catalog-pdf-page-frame" class="catalog-pdf-page-frame">
+                  <canvas id="catalog-pdf-canvas" aria-label="Page actuelle du catalogue PDF"></canvas>
+                </div>
+                <button id="add-catalog-pdf-page" class="button button-primary catalog-pdf-add" type="button" disabled>Joindre cette page à la promo</button>
               </div>
               <form id="catalog-promo-form" class="catalog-promo-form">
                 <div class="catalog-promo-fields">
@@ -267,14 +283,18 @@
     </main>
   </div>
 
-  <dialog class="barcode-price-dialog" id="scanned-product-dialog" aria-labelledby="scanned-product-name">
+  <dialog class="barcode-price-dialog" id="scanned-product-dialog" aria-labelledby="scanned-product-dialog-title">
     <button class="dialog-close" id="scanned-product-dialog-close" type="button" aria-label="Fermer">×</button>
     <div class="barcode-price-content">
       <p class="eyebrow"><span class="eyebrow-line"></span> PRODUIT SCANNÉ</p>
-      <h2 id="scanned-product-name"></h2>
+      <h2 id="scanned-product-dialog-title">Produit scanné</h2>
+      <p class="barcode-scanned-code">Code-barres : <input id="scanned-product-barcode" type="text" readonly aria-label="Code-barres scanné"></p>
       <p class="barcode-price-caption">Prix déjà relevés dans les autres magasins</p>
       <div id="scanned-product-comparison"></div>
       <form id="scanned-product-price-form">
+        <label class="field-label">Nom du produit
+          <input name="name" type="text" maxlength="120" required placeholder="Nom du produit">
+        </label>
         <label class="field-label">Prix en euros chez <strong id="scanned-product-store"></strong>
           <input name="price" type="number" min="0" step="0.01" inputmode="decimal" required placeholder="0,00">
         </label>

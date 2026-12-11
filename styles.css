@@ -197,13 +197,20 @@ h1 em { color: #628364; font-weight: 500; }
 .catalog-photo-status:empty { display: none; }
 .catalog-photo-preview { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
 .catalog-photo-preview img { width: 72px; height: 72px; flex: 0 0 72px; border: 1px solid #e3e5de; border-radius: 6px; background: #fff; object-fit: cover; }
-.catalog-image-viewer { display: grid; max-height: 76vh; place-items: center; margin-top: 12px; overflow: auto; border: 1px solid #e3e5de; border-radius: 6px; background: #fff; }
-.catalog-image-viewer img { display: block; max-width: 100%; max-height: 76vh; object-fit: contain; }
+.catalog-image-viewer { margin-top: 12px; border: 1px solid #e3e5de; border-radius: 6px; background: #fff; }
+.catalog-zoom-toolbar, .catalog-zoom-controls { display: flex; align-items: center; gap: 7px; }
+.catalog-zoom-toolbar { justify-content: flex-end; padding: 7px; border-bottom: 1px solid #e3e5de; }
+.catalog-zoom-toolbar .button, .catalog-zoom-controls .button { min-width: 31px; min-height: 30px; padding: 0 8px; font-size: 13px; }
+.catalog-zoom-toolbar output, .catalog-zoom-controls output { min-width: 43px; color: #647365; font-size: 10px; text-align: center; }
+.catalog-image-frame { max-height: 76vh; overflow: auto; background: #fafaf7; text-align: center; }
+#catalog-source-image { display: block; max-width: none; max-height: none; margin: 0 auto; object-fit: contain; }
 .catalog-pdf-viewer { margin-top: 12px; }
 .catalog-pdf-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 .catalog-pdf-toolbar .button { min-height: 33px; padding: 0 10px; font-size: 10px; }
 .catalog-pdf-toolbar > span { color: #647365; font-size: 10px; font-weight: 700; }
-.catalog-pdf-viewer canvas { display: block; width: 100%; max-height: 76vh; margin: 0 auto; border: 1px solid #e3e5de; background: #fff; object-fit: contain; }
+.catalog-zoom-controls { margin-left: auto; }
+.catalog-pdf-page-frame { max-height: 76vh; overflow: auto; border: 1px solid #e3e5de; background: #fff; text-align: center; }
+.catalog-pdf-viewer canvas { display: block; max-width: none; max-height: none; margin: 0 auto; background: #fff; }
 .catalog-pdf-add { display: block; margin: 12px auto 0; }
 .catalog-promo-form { display: grid; gap: 11px; margin-top: 16px; padding: 14px; border: 1px solid #e3e5de; border-radius: 7px; background: #fff; }
 .catalog-promo-fields { display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 10px; }
@@ -221,6 +228,8 @@ h1 em { color: #628364; font-weight: 500; }
 .barcode-price-content { display: grid; gap: 12px; padding: 28px; }
 .barcode-price-content > .eyebrow { margin: 0; }
 .barcode-price-content > h2 { margin: 0; font-family: var(--serif); font-size: 24px; }
+.barcode-scanned-code { display: flex; align-items: center; gap: 8px; margin: 0; color: #788278; font-size: 10px; }
+.barcode-scanned-code input { min-width: 0; flex: 1; padding: 6px 8px; border: 1px solid #e3e5de; border-radius: 5px; color: #647365; background: #fafaf7; font: 11px var(--sans); }
 .barcode-price-caption { margin: 0; color: #8d958c; font-size: 10px; }
 .barcode-price-content [data-price-comparison] { display: block; max-width: 100%; padding: 10px; overflow-x: auto; border: 1px solid #e9e8e1; border-radius: 6px; background: #fafaf7; white-space: nowrap; }
 .barcode-price-content form { display: grid; gap: 13px; }
