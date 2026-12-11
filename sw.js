@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "atelier-gourmand-";
-const SHELL_CACHE = `${CACHE_PREFIX}shell-v4`;
+const SHELL_CACHE = `${CACHE_PREFIX}shell-v5`;
 const RUNTIME_CACHE = `${CACHE_PREFIX}runtime-v1`;
 const APP_SHELL = [
   "./index.html",

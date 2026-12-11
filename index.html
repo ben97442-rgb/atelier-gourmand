@@ -169,7 +169,7 @@
       </section>
 
       <section class="view" id="view-shopping">
-        <div class="page-heading shopping-heading"><p class="eyebrow"><span class="eyebrow-line"></span> SEMAINE GOURMANDE, COURSES SIMPLIFIÉES</p><h1>Planning <em>&amp; courses.</em></h1><p>Composez vos repas de la semaine, puis retrouvez tous les ingrédients à acheter par rayon.</p></div>
+        <div class="page-heading shopping-heading"><p class="eyebrow"><span class="eyebrow-line"></span> SEMAINE GOURMANDE, COURSES SIMPLIFIÉES</p><h1>Planning <em>&amp; courses.</em></h1><p>Composez vos repas de la semaine, puis retrouvez les ingrédients dans une liste simple à cocher.</p></div>
         <details class="planning-card">
           <summary class="planning-card-head">
             <div><h2 id="planning-title">Les repas de la semaine</h2><p>Choisissez une recette et le nombre de personnes pour chaque repas.</p></div>
@@ -184,7 +184,7 @@
         </details>
         <div class="shopping-layout">
           <div class="shopping-card">
-            <div class="shopping-card-head"><div><h2>À acheter</h2><p id="shopping-progress">Votre liste est prête à être remplie.</p></div><div class="shopping-card-actions"><button id="copy-shopping-list" class="button button-outline" type="button">Copier la liste</button><button id="clear-checked" class="text-button" type="button">Effacer les cochés</button></div></div>
+            <div class="shopping-card-head"><div><h2>À acheter</h2><p id="shopping-progress">Votre liste est prête à être remplie.</p></div><div class="shopping-card-actions"><button id="copy-shopping-list" class="button button-outline" type="button">Copier la liste</button><button id="clear-shopping-list" class="text-button" type="button">Vider la liste</button></div></div>
             <div class="shopping-store-controls">
               <label class="field-label">Magasin actuel
                 <select id="shopping-store" aria-label="Magasin actuel"></select>
@@ -200,7 +200,7 @@
               <button id="cancel-add-store" class="text-button" type="button">Annuler</button>
             </form>
             <p class="store-sync-status" id="store-sync-status" role="status" aria-live="polite">Liste, prix, magasins et cartes enregistrés sur cet appareil.</p>
-            <p class="shopping-list-hint">Par rayon · cochez les articles au supermarché · renseignez le poids ou le volume pour comparer au kg ou au litre</p>
+            <p class="shopping-list-hint">Cochez les articles au supermarché · renseignez le poids ou le volume pour comparer au kg ou au litre</p>
             <form class="shopping-add-form" id="shopping-form">
               <input name="item" maxlength="120" placeholder="Article (ou saisissez un code-barres)" aria-label="Nom de l’article">
               <input name="barcode" type="text" inputmode="numeric" maxlength="32" placeholder="Code-barres" aria-label="Code-barres de l’article (facultatif)">
@@ -216,9 +216,8 @@
             </div>
             <section id="catalog-photo-panel" class="catalog-photo-panel hidden" aria-label="Aperçu de l’offre">
               <p id="catalog-photo-status" class="catalog-photo-status" role="status" aria-live="polite"></p>
-              <div id="catalog-photo-preview" class="catalog-photo-preview hidden">
-                <img id="catalog-photo-thumbnail" alt="Miniature de l’offre à ajouter à l’article" width="100" height="100">
-                <button id="remove-catalog-photo" class="text-button" type="button">Retirer la photo</button>
+              <div id="catalog-image-viewer" class="catalog-image-viewer hidden">
+                <img id="catalog-source-image" alt="Image du catalogue sélectionné">
               </div>
               <div id="catalog-pdf-viewer" class="catalog-pdf-viewer hidden">
                 <div class="catalog-pdf-toolbar">
@@ -227,7 +226,23 @@
                   <button id="catalog-pdf-next" class="button button-outline" type="button" disabled>Page suivante →</button>
                 </div>
                 <canvas id="catalog-pdf-canvas" aria-label="Page actuelle du catalogue PDF"></canvas>
-                <button id="add-catalog-pdf-page" class="button button-primary catalog-pdf-add" type="button" disabled>Ajouter une promo de cette page</button>
+                <button id="add-catalog-pdf-page" class="button button-primary catalog-pdf-add" type="button" disabled>Préremplir la promo depuis cette page</button>
+              </div>
+              <form id="catalog-promo-form" class="catalog-promo-form">
+                <div class="catalog-promo-fields">
+                  <label class="field-label">Nom du produit
+                    <input name="name" maxlength="120" required placeholder="Produit en promotion">
+                  </label>
+                  <label class="field-label">Prix (€)
+                    <input name="price" type="number" min="0" step="0.01" inputmode="decimal" required placeholder="0,00">
+                  </label>
+                </div>
+                <p>Magasin sélectionné : <strong id="catalog-promo-store"></strong></p>
+                <button class="button button-primary" type="submit">Ajouter la promo à la liste</button>
+              </form>
+              <div id="catalog-photo-preview" class="catalog-photo-preview hidden">
+                <img id="catalog-photo-thumbnail" alt="Miniature de l’offre jointe à l’article" width="100" height="100">
+                <button id="remove-catalog-photo" class="text-button" type="button">Retirer la photo jointe</button>
               </div>
             </section>
             <div class="scanner-actions">
@@ -240,9 +255,9 @@
             </section>
             <ul class="shopping-list" id="shopping-list"></ul>
             <div class="shopping-total"><div><strong id="shopping-total-label">Total estimé · Leclerc</strong><small id="shopping-total-note">Les articles sans prix sont exclus du total.</small></div><output id="shopping-total" aria-live="polite">0,00&nbsp;€</output></div>
-            <div class="shopping-empty" id="shopping-empty"><span>🧺</span><p>Votre liste est encore vide.<br>Planifiez vos repas ou ajoutez un article.</p><button class="text-button" data-go="recipes">Voir mes recettes →</button></div>
+            <div class="shopping-empty" id="shopping-empty"><span>🧺</span><p>Votre liste est encore vide.<br>Ajoutez un article manuellement, au scan ou depuis un catalogue.</p><button class="text-button" data-go="recipes">Voir mes recettes →</button></div>
           </div>
-          <aside class="shopping-tip"><span>✦</span><h3>Une recette en tête ?</h3><p>Ouvrez-la dans votre carnet et ajoutez tous ses ingrédients à votre liste en un clic.</p><button class="button button-outline" data-go="recipes">Voir les recettes</button><p class="share-note">Copiez ensuite la liste pour l’envoyer sur WhatsApp ou Messenger.</p></aside>
+          <aside class="shopping-tip"><span>✦</span><h3>Une recette en tête ?</h3><p>Les ingrédients du planning ne rejoignent la liste que si vous le demandez explicitement.</p><button class="button button-outline" data-go="recipes">Voir les recettes</button><p class="share-note">Copiez ensuite la liste pour l’envoyer sur WhatsApp ou Messenger.</p></aside>
         </div>
       </section>
       <footer class="signature">
@@ -251,6 +266,25 @@
       </footer>
     </main>
   </div>
+
+  <dialog class="barcode-price-dialog" id="scanned-product-dialog" aria-labelledby="scanned-product-name">
+    <button class="dialog-close" id="scanned-product-dialog-close" type="button" aria-label="Fermer">×</button>
+    <div class="barcode-price-content">
+      <p class="eyebrow"><span class="eyebrow-line"></span> PRODUIT SCANNÉ</p>
+      <h2 id="scanned-product-name"></h2>
+      <p class="barcode-price-caption">Prix déjà relevés dans les autres magasins</p>
+      <div id="scanned-product-comparison"></div>
+      <form id="scanned-product-price-form">
+        <label class="field-label">Prix en euros chez <strong id="scanned-product-store"></strong>
+          <input name="price" type="number" min="0" step="0.01" inputmode="decimal" required placeholder="0,00">
+        </label>
+        <div class="barcode-price-actions">
+          <button class="button button-primary" type="submit">Enregistrer le prix</button>
+          <button class="button button-outline" id="scanned-product-price-later" type="button">Plus tard</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
 
   <dialog class="loyalty-dialog" id="loyalty-cards-dialog" aria-labelledby="loyalty-dialog-title">
     <button class="dialog-close" id="loyalty-dialog-close" type="button" aria-label="Fermer">×</button>
