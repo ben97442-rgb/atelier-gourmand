@@ -40,6 +40,7 @@ const SHOPPING_SETTINGS_KEY = "le-carnet-magasins-v1";
 const ACTIVE_VIEW_SESSION_KEY = "atelier-gourmand-active-view";
 const SHOPPING_PRICES_KEY = "le-carnet-prix-magasins-v1";
 const LOYALTY_CARDS_KEY = "le-carnet-cartes-fidelite-v1";
+const LOYALTY_CARDS_UPDATED_KEY = "le-carnet-cartes-fidelite-updated-v1";
 const HTML5_QR_CODE_URL = "https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js";
 const JS_BARCODE_URL = "https://cdn.jsdelivr.net/npm/jsbarcode@3.12.1/dist/JsBarcode.all.min.js";
 const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
@@ -109,6 +110,9 @@ let customStores = Array.isArray(shoppingSettings.customStores)
 let currentStore = typeof shoppingSettings.currentStore === "string" ? shoppingSettings.currentStore : DEFAULT_STORES[0];
 let priceRecords = loadJson(SHOPPING_PRICES_KEY, []);
 let loyaltyCards = loadJson(LOYALTY_CARDS_KEY, []);
+let loyaltyCardsUpdatedAt = loadJson(LOYALTY_CARDS_UPDATED_KEY, "");
+if (typeof loyaltyCardsUpdatedAt !== "string") loyaltyCardsUpdatedAt = "";
+let loyaltyCardsRevision = 0;
 let selectedCategory = "Toutes";
 let selectedPhoto = "";
 let selectedImportPhoto = "";
@@ -155,9 +159,10 @@ if (!Array.isArray(recipes)) {
   saveRecipes();
 }
 if (!Array.isArray(shoppingItems)) shoppingItems = [];
+if (!Array.isArray(loyaltyCards)) loyaltyCards = [];
+else loyaltyCards = loyaltyCards.filter(validLoyaltyCard);
 if (!weeklyPlan || typeof weeklyPlan !== "object" || Array.isArray(weeklyPlan)) weeklyPlan = {};
 if (!Array.isArray(priceRecords)) priceRecords = [];
-if (!Array.isArray(loyaltyCards)) loyaltyCards = [];
 const knownStoreNames = new Set(DEFAULT_STORES.map((store) => store.toLocaleLowerCase("fr")));
 customStores = customStores.filter((store) => {
   const key = store.toLocaleLowerCase("fr");
@@ -1577,13 +1582,43 @@ function savePriceRecordsLocal() {
 }
 
 function saveLoyaltyCardsLocal() {
+  const updatedAt = new Date().toISOString();
   try {
     localStorage.setItem(LOYALTY_CARDS_KEY, JSON.stringify(loyaltyCards));
+    localStorage.setItem(LOYALTY_CARDS_UPDATED_KEY, JSON.stringify(updatedAt));
+    loyaltyCardsUpdatedAt = updatedAt;
+    loyaltyCardsRevision += 1;
   } catch (error) {
     console.error("Impossible d’enregistrer les cartes de fidélité.", error);
     showToast("Impossible d’enregistrer les cartes sur cet appareil.");
     throw error;
   }
+}
+
+function validLoyaltyCard(card) {
+  return card
+    && typeof card.id === "string"
+    && card.id.length > 0
+    && typeof card.store === "string"
+    && card.store.trim().length > 0
+    && card.store.length <= 80
+    && typeof card.number === "string"
+    && card.number.length > 0
+    && card.number.length <= 80
+    && !/[^\x20-\x7E]/.test(card.number);
+}
+
+function mergeLoyaltyCardLists(remoteCards, localCards) {
+  const merged = [];
+  const seen = new Set();
+  [...remoteCards, ...localCards].forEach((card) => {
+    if (!validLoyaltyCard(card)) return;
+    const key = `${card.store.trim().toLocaleLowerCase("fr")}\u0000${card.number}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    merged.push({ id: card.id, store: card.store.trim(), number: card.number });
+  });
+  return merged;
 }
 
 function getArticleKey(item) {
@@ -2226,6 +2261,8 @@ function privateShoppingData() {
     priceRecords,
     shoppingItems: shoppingItems.map(({ photo, ...item }) => item),
     shoppingItemsUpdatedAt,
+    loyaltyCards: loyaltyCards.map(({ id, store, number }) => ({ id, store, number })),
+    loyaltyCardsUpdatedAt,
     updatedAt: new Date().toISOString()
   };
 }
@@ -2234,7 +2271,11 @@ async function savePrivateShoppingDataToCloud(uid) {
   if (auth.currentUser?.uid !== uid) return;
   const data = privateShoppingData();
   const size = new TextEncoder().encode(JSON.stringify(data)).length;
-  if (size > 850 * 1024 || data.priceRecords.length > 500 || data.customStores.length > 50 || data.shoppingItems.length > 500) {
+  if (size > 850 * 1024
+    || data.priceRecords.length > 500
+    || data.customStores.length > 50
+    || data.shoppingItems.length > 500
+    || data.loyaltyCards.length > 500) {
     throw new Error("Les données privées dépassent les limites de synchronisation.");
   }
   await setDoc(doc(db, "users", uid, "shoppingData", "current"), data);
@@ -2256,7 +2297,7 @@ function setStoreSyncStatus(message, isError = false, isSuccess = false) {
 function schedulePrivateShoppingSync() {
   const uid = auth.currentUser?.uid;
   if (!uid) {
-    setStoreSyncStatus("Liste, prix et magasins enregistrés sur cet appareil.");
+    setStoreSyncStatus("Liste, prix, magasins et cartes enregistrés sur cet appareil.");
     return;
   }
   if (privateShoppingSyncReadyUid !== uid) return;
@@ -2266,18 +2307,37 @@ function schedulePrivateShoppingSync() {
     if (auth.currentUser?.uid !== lastPrivateShoppingSyncUid) return;
     try {
       await queuePrivateShoppingCloudWrite(uid);
-      setStoreSyncStatus("Liste, prix et magasins synchronisés avec Firebase.", false, true);
+      setStoreSyncStatus("Liste, prix, magasins et cartes synchronisés avec Firebase.", false, true);
     } catch (error) {
-      console.error("Impossible de synchroniser la liste, les prix et les magasins avec Firebase.", error);
-      setStoreSyncStatus("Liste et prix enregistrés localement ; synchronisation Firebase impossible.", true);
+      console.error("Impossible de synchroniser les courses et cartes avec Firebase.", error);
+      setStoreSyncStatus("Courses et cartes conservées localement ; Firebase est indisponible.", true);
       showToast("Données conservées localement, mais Firebase n’a pas pu les synchroniser.");
     }
   }, 650);
 }
 
+function syncPrivateShoppingNow() {
+  const uid = auth.currentUser?.uid;
+  if (!uid || privateShoppingSyncReadyUid !== uid) return;
+  clearTimeout(privateShoppingSyncTimer);
+  lastPrivateShoppingSyncUid = uid;
+  queuePrivateShoppingCloudWrite(uid).then(() => {
+    if (auth.currentUser?.uid === uid) {
+      setStoreSyncStatus("Liste, prix, magasins et cartes synchronisés avec Firebase.", false, true);
+    }
+  }).catch((error) => {
+    console.error("Impossible de synchroniser les cartes de fidélité avec Firebase.", error);
+    if (auth.currentUser?.uid === uid) {
+      setStoreSyncStatus("Modifications des cartes conservées localement ; Firebase est indisponible.", true);
+      showToast("Les modifications des cartes restent sur cet appareil ; Firebase n’a pas pu les synchroniser.");
+    }
+  });
+}
+
 async function loadPrivateShoppingData(user) {
   const generation = ++privateShoppingLoadGeneration;
   const localShoppingRevision = shoppingItemsRevision;
+  const localLoyaltyCardsRevision = loyaltyCardsRevision;
   try {
     const snapshot = await getDoc(doc(db, "users", user.uid, "shoppingData", "current"));
     if (generation !== privateShoppingLoadGeneration || auth.currentUser?.uid !== user.uid) return;
@@ -2318,21 +2378,51 @@ async function loadPrivateShoppingData(user) {
             : "";
         }
       }
+      if (Array.isArray(remote.loyaltyCards)
+        && loyaltyCardsRevision === localLoyaltyCardsRevision) {
+        const hasLocalLoyaltyCards = localStorage.getItem(LOYALTY_CARDS_KEY) !== null;
+        const localCardsUpdatedAt = Date.parse(loyaltyCardsUpdatedAt) || 0;
+        const remoteCardsUpdatedAt = Date.parse(remote.loyaltyCardsUpdatedAt || "") || 0;
+        let nextLoyaltyCards = loyaltyCards;
+        let persistLoyaltyCards = false;
+        if (!hasLocalLoyaltyCards) {
+          nextLoyaltyCards = remote.loyaltyCards.filter(validLoyaltyCard);
+          persistLoyaltyCards = true;
+        } else if (!localCardsUpdatedAt) {
+          nextLoyaltyCards = mergeLoyaltyCardLists(
+            remote.loyaltyCards.filter(validLoyaltyCard),
+            loyaltyCards
+          );
+          persistLoyaltyCards = true;
+        } else if (remoteCardsUpdatedAt > localCardsUpdatedAt) {
+          nextLoyaltyCards = remote.loyaltyCards.filter(validLoyaltyCard);
+          persistLoyaltyCards = true;
+        }
+        if (persistLoyaltyCards) {
+          loyaltyCards = nextLoyaltyCards;
+          saveLoyaltyCardsLocal();
+        }
+      }
     }
+    if (!loyaltyCardsUpdatedAt) saveLoyaltyCardsLocal();
     saveShopping();
     privateShoppingSyncReadyUid = user.uid;
     savePriceRecordsLocal();
     saveShoppingSettingsLocal();
     renderStoreControls();
     renderShopping();
+    if (document.getElementById("loyalty-cards-dialog").open) {
+      setLoyaltyFormVisible(loyaltyCards.length === 0);
+      renderLoyaltyCardsAndLoadBarcode();
+    }
     await queuePrivateShoppingCloudWrite(user.uid);
     if (generation === privateShoppingLoadGeneration && auth.currentUser?.uid === user.uid) {
-      setStoreSyncStatus("Liste, prix et magasins synchronisés avec Firebase.", false, true);
+      setStoreSyncStatus("Liste, prix, magasins et cartes synchronisés avec Firebase.", false, true);
     }
   } catch (error) {
     console.error("Impossible de charger ou synchroniser les données privées de courses.", error);
     if (generation === privateShoppingLoadGeneration) {
-      setStoreSyncStatus("Liste, prix et magasins enregistrés localement ; Firebase est indisponible.", true);
+      setStoreSyncStatus("Courses et cartes conservées localement ; Firebase est indisponible.", true);
       showToast("Les données restent sur cet appareil ; synchronisation Firebase impossible.");
     }
   }
@@ -2415,15 +2505,18 @@ function renderLoyaltyCards() {
     loyaltyCards = loyaltyCards.filter((card) => card.id !== button.dataset.removeLoyaltyCard);
     try {
       saveLoyaltyCardsLocal();
-      renderLoyaltyCards();
+      setLoyaltyFormVisible(loyaltyCards.length === 0);
+      renderLoyaltyCardsAndLoadBarcode();
+      syncPrivateShoppingNow();
     } catch (error) {
       loyaltyCards = previousCards;
+      renderLoyaltyCards();
     }
   }));
   if (!window.JsBarcode) {
     const message = document.createElement("p");
-    message.className = "loyalty-empty";
-    message.textContent = "Codes-barres non affichés : vérifiez votre connexion pour charger JsBarcode.";
+    message.className = "loyalty-empty loyalty-barcode-status";
+    message.textContent = "Chargement de JsBarcode…";
     list.prepend(message);
     return;
   }
@@ -2449,6 +2542,23 @@ function renderLoyaltyCards() {
       svg.closest(".loyalty-barcode-frame").appendChild(message);
     }
   });
+}
+
+function renderLoyaltyCardsAndLoadBarcode() {
+  renderLoyaltyCards();
+  if (window.JsBarcode) return;
+  loadJsBarcode().then(() => {
+    renderLoyaltyCards();
+  }).catch((error) => {
+    console.error("Impossible de charger JsBarcode.", error);
+    const status = document.querySelector("#loyalty-cards-list .loyalty-barcode-status");
+    if (status) status.textContent = "Codes-barres indisponibles. Vérifiez votre connexion pour charger JsBarcode.";
+  });
+}
+
+function setLoyaltyFormVisible(visible) {
+  document.getElementById("loyalty-card-form").classList.toggle("hidden", !visible);
+  document.getElementById("add-loyalty-card").classList.toggle("hidden", visible);
 }
 
 function setLoyaltyScannerStatus(message) {
@@ -2496,6 +2606,21 @@ function getAllScannerFormats() {
   return formats;
 }
 
+function getScannerCameraConstraints() {
+  return {
+    facingMode: "environment",
+    width: { ideal: 1280 },
+    height: { ideal: 720 }
+  };
+}
+
+function getResponsiveScannerQrbox(viewfinderWidth, viewfinderHeight) {
+  return {
+    width: Math.floor(Math.min(260, viewfinderWidth * 0.9)),
+    height: Math.floor(Math.min(140, viewfinderHeight * 0.9))
+  };
+}
+
 async function startLoyaltyScanner() {
   const panel = document.getElementById("loyalty-scanner-panel");
   const button = document.getElementById("scan-loyalty-card");
@@ -2517,14 +2642,19 @@ async function startLoyaltyScanner() {
     if (!document.getElementById("loyalty-cards-dialog").open) return;
     if (!loyaltyScanner) {
       loyaltyScanner = new Html5Qrcode("loyalty-scanner-reader", {
-        formatsToSupport: getAllScannerFormats()
+        formatsToSupport: getAllScannerFormats(),
+        useBarCodeDetectorIfSupported: true
       });
     }
     if (isLoyaltyScannerRunning) return;
     setLoyaltyScannerStatus("Autorisez l’accès à la caméra pour scanner votre carte.");
     await loyaltyScanner.start(
       { facingMode: "environment" },
-      { fps: 10, qrbox: { width: 280, height: 150 } },
+      {
+        fps: 15,
+        qrbox: getResponsiveScannerQrbox,
+        videoConstraints: getScannerCameraConstraints()
+      },
       handleLoyaltyBarcode,
       () => {}
     );
@@ -2561,16 +2691,8 @@ async function openLoyaltyCards() {
   renderStoreControls();
   const dialog = document.getElementById("loyalty-cards-dialog");
   dialog.showModal();
-  try {
-    await loadJsBarcode();
-    renderLoyaltyCards();
-  } catch (error) {
-    console.error("Impossible de charger JsBarcode.", error);
-    document.getElementById("loyalty-cards-list").innerHTML = loyaltyCards.length
-      ? '<p class="loyalty-empty">Les cartes sont enregistrées, mais le code-barres ne peut pas être affiché. Vérifiez votre connexion.</p>'
-      : '<p class="loyalty-empty">Enregistrez une carte. JsBarcode est nécessaire pour afficher son code-barres.</p>';
-    showToast("JsBarcode est indisponible. Réessayez lorsque vous serez connecté.");
-  }
+  setLoyaltyFormVisible(loyaltyCards.length === 0);
+  renderLoyaltyCardsAndLoadBarcode();
 }
 
 function renderShopping() {
@@ -2956,14 +3078,19 @@ async function startProductScanner() {
       || document.getElementById("loyalty-cards-dialog").open) return;
     if (!html5QrCode) {
       html5QrCode = new Html5Qrcode("product-scanner-reader", {
-        formatsToSupport: getAllScannerFormats()
+        formatsToSupport: getAllScannerFormats(),
+        useBarCodeDetectorIfSupported: true
       });
     }
     if (isProductScannerRunning) return;
     setProductScannerStatus("Autorisez l’accès à la caméra pour scanner un code-barres ou un QR code.");
     await html5QrCode.start(
       { facingMode: "environment" },
-      { fps: 10, qrbox: { width: 280, height: 150 } },
+      {
+        fps: 15,
+        qrbox: getResponsiveScannerQrbox,
+        videoConstraints: getScannerCameraConstraints()
+      },
       handleScannedBarcode,
       () => {}
     );
@@ -3351,6 +3478,10 @@ document.getElementById("custom-store-form").addEventListener("submit", (event) 
 });
 
 document.getElementById("open-loyalty-cards").addEventListener("click", openLoyaltyCards);
+document.getElementById("add-loyalty-card").addEventListener("click", () => {
+  setLoyaltyFormVisible(true);
+  document.getElementById("loyalty-store").focus();
+});
 document.getElementById("loyalty-dialog-close").addEventListener("click", () => {
   document.getElementById("loyalty-cards-dialog").close();
 });
@@ -3376,6 +3507,10 @@ document.getElementById("loyalty-card-form").addEventListener("submit", (event) 
     showToast("Cette carte est déjà enregistrée.");
     return;
   }
+  if (loyaltyCards.length >= 500) {
+    showToast("Le porte-cartes ne peut pas contenir plus de 500 cartes.");
+    return;
+  }
   const previousCards = loyaltyCards;
   loyaltyCards = [...loyaltyCards, { id: crypto.randomUUID(), store, number }];
   try {
@@ -3385,7 +3520,11 @@ document.getElementById("loyalty-card-form").addEventListener("submit", (event) 
     return;
   }
   document.getElementById("loyalty-card-number").value = "";
-  renderLoyaltyCards();
+  document.getElementById("loyalty-scanner-panel").classList.add("hidden");
+  if (isLoyaltyScannerRunning) void stopLoyaltyScanner();
+  setLoyaltyFormVisible(false);
+  renderLoyaltyCardsAndLoadBarcode();
+  syncPrivateShoppingNow();
   showToast("Carte de fidélité enregistrée sur cet appareil.");
 });
 document.getElementById("start-product-scan").addEventListener("click", startProductScanner);
@@ -3506,7 +3645,7 @@ onAuthStateChanged(auth, (user) => {
     loadPrivateShoppingData(user);
   } else {
     privateShoppingLoadGeneration += 1;
-    setStoreSyncStatus("Liste, prix et magasins enregistrés sur cet appareil.");
+    setStoreSyncStatus("Liste, prix, magasins et cartes enregistrés sur cet appareil.");
   }
   if (wasOwner !== isOwner && activeRecipeId) {
     const activeRecipe = recipes.find((item) => item.id === activeRecipeId);

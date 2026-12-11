@@ -230,6 +230,7 @@ h1 em { color: #628364; font-weight: 500; }
 .loyalty-dialog-content { padding: 30px; }
 .loyalty-dialog-content > h2 { margin: 0 0 8px; font-family: var(--serif); font-size: 28px; }
 .loyalty-privacy-note { margin: 0 0 18px; color: #8d958c; font-size: 10px; }
+.loyalty-dialog-content > #add-loyalty-card { margin-bottom: 14px; }
 .loyalty-card-form { display: grid; gap: 12px; padding: 16px; border: 1px solid #e9e8e1; border-radius: 8px; background: #fafaf7; }
 .loyalty-card-form .field-label { gap: 6px; }
 .loyalty-card-form input { width: 100%; padding: 10px 11px; border: 1px solid #e3e5de; border-radius: 6px; outline: 0; font-size: 12px; }

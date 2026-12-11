@@ -199,7 +199,7 @@
               <button class="button button-primary" type="submit">Ajouter</button>
               <button id="cancel-add-store" class="text-button" type="button">Annuler</button>
             </form>
-            <p class="store-sync-status" id="store-sync-status" role="status" aria-live="polite">Liste, prix et magasins enregistrés sur cet appareil.</p>
+            <p class="store-sync-status" id="store-sync-status" role="status" aria-live="polite">Liste, prix, magasins et cartes enregistrés sur cet appareil.</p>
             <p class="shopping-list-hint">Par rayon · cochez les articles au supermarché · renseignez le poids ou le volume pour comparer au kg ou au litre</p>
             <form class="shopping-add-form" id="shopping-form">
               <input name="item" maxlength="120" placeholder="Article (ou saisissez un code-barres)" aria-label="Nom de l’article">
@@ -257,7 +257,8 @@
     <div class="loyalty-dialog-content">
       <p class="eyebrow"><span class="eyebrow-line"></span> VOTRE PORTE-CARTES</p>
       <h2 id="loyalty-dialog-title">Cartes de fidélité</h2>
-      <p class="loyalty-privacy-note">Les numéros de carte sont conservés uniquement sur cet appareil.</p>
+      <p class="loyalty-privacy-note">Les enseignes et numéros sont enregistrés sur cet appareil et synchronisés avec Firebase si vous êtes connecté.</p>
+      <button class="button button-outline hidden" id="add-loyalty-card" type="button">＋ Ajouter une carte</button>
       <form id="loyalty-card-form" class="loyalty-card-form">
         <label class="field-label">Enseigne<select name="store" id="loyalty-store" required></select></label>
         <label class="field-label">Numéro de carte<input name="number" id="loyalty-card-number" type="text" maxlength="80" autocomplete="off" required placeholder="Saisir ou scanner le numéro"></label>
