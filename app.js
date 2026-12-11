@@ -1348,6 +1348,7 @@ function plannedIngredientItems() {
     .map((item) => [item.planKey, {
       checked: item.checked,
       price: item.price,
+      quantity: item.quantity,
       packageQuantity: item.packageQuantity,
       packageUnit: item.packageUnit,
       packageSource: item.packageSource,
@@ -1385,6 +1386,7 @@ function plannedIngredientItems() {
       text,
       checked: Boolean(previous && previous.checked),
       price: previous ? previous.price : "",
+      quantity: previous ? previous.quantity : 1,
       source: "planning",
       planKey,
       ...packageDetailsForText(text, previous)
@@ -2536,6 +2538,11 @@ function renderShopping() {
               ${getArticlePriceComparison(item)}
             </div>
           </div>
+          <div class="shopping-item-quantity" role="group" aria-label="Quantité de ${escapeHtml(item.text)}">
+            <button data-change-item-quantity="-1" data-item-quantity="${escapeHtml(item.id)}" type="button" aria-label="Diminuer la quantité de ${escapeHtml(item.text)}" ${getShoppingItemQuantity(item) <= 1 ? "disabled" : ""}>−</button>
+            <output>${getShoppingItemQuantity(item)}</output>
+            <button data-change-item-quantity="1" data-item-quantity="${escapeHtml(item.id)}" type="button" aria-label="Augmenter la quantité de ${escapeHtml(item.text)}">+</button>
+          </div>
           <label class="shopping-item-price-field"><input class="shopping-item-price" data-item-price="${escapeHtml(item.id)}" type="number" min="0" step="0.01" inputmode="decimal" value="${currentPrice === null ? "" : escapeHtml(currentPrice)}" aria-label="Prix en euros chez ${escapeHtml(currentStore)} pour ${escapeHtml(item.text)}"><span>€</span></label>
           <button class="shopping-item-expand" data-toggle-item-details type="button" aria-expanded="false" aria-controls="${escapeHtml(detailsId)}" aria-label="Afficher les détails de ${escapeHtml(item.text)}" title="Détails">⌄</button>
           <button class="remove-item" data-remove-item="${escapeHtml(item.id)}" type="button" aria-label="Supprimer ${escapeHtml(item.text)}">×</button>
@@ -2553,6 +2560,22 @@ function renderShopping() {
     button.setAttribute("aria-expanded", String(expanded));
     button.setAttribute("aria-label", `${expanded ? "Masquer" : "Afficher"} les détails de ${row.querySelector(".shopping-item-name").textContent}`);
     button.textContent = expanded ? "⌃" : "⌄";
+  }));
+  list.querySelectorAll("[data-item-quantity]").forEach((button) => button.addEventListener("click", () => {
+    const item = shoppingItems.find((entry) => entry.id === button.dataset.itemQuantity);
+    if (!item) return;
+    const previousQuantity = getShoppingItemQuantity(item);
+    const nextQuantity = previousQuantity + Number(button.dataset.changeItemQuantity);
+    if (!Number.isSafeInteger(nextQuantity) || nextQuantity < 1) return;
+    item.quantity = nextQuantity;
+    try {
+      saveShopping();
+    } catch {
+      item.quantity = previousQuantity;
+      renderShopping();
+      return;
+    }
+    renderShopping();
   }));
   list.querySelectorAll("[data-remove-item]").forEach((button) => button.addEventListener("click", () => {
     shoppingItems = shoppingItems.filter((item) => item.id !== button.dataset.removeItem);
@@ -2975,7 +2998,13 @@ async function startProductScanner() {
 }
 
 function getShoppingItemPrice(item) {
-  return getStorePrice(item);
+  const price = getStorePrice(item);
+  return price === null ? null : price * getShoppingItemQuantity(item);
+}
+
+function getShoppingItemQuantity(item) {
+  const quantity = Number(item.quantity);
+  return Number.isSafeInteger(quantity) && quantity > 0 ? quantity : 1;
 }
 
 function updateShoppingTotal() {
