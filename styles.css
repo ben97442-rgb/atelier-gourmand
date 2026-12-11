@@ -211,7 +211,6 @@ h1 em { color: #628364; font-weight: 500; }
 .catalog-zoom-controls { margin-left: auto; }
 .catalog-pdf-page-frame { max-height: 76vh; overflow: auto; border: 1px solid #e3e5de; background: #fff; text-align: center; }
 .catalog-pdf-viewer canvas { display: block; max-width: none; max-height: none; margin: 0 auto; background: #fff; }
-.catalog-pdf-add { display: block; margin: 12px auto 0; }
 .catalog-promo-form { display: grid; gap: 11px; margin-top: 16px; padding: 14px; border: 1px solid #e3e5de; border-radius: 7px; background: #fff; }
 .catalog-promo-fields { display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 10px; }
 .catalog-promo-fields .field-label { min-width: 0; gap: 5px; font-size: 10px; }

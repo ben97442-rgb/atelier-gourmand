@@ -132,7 +132,8 @@ let isLoyaltyScannerStarting = false;
 let loyaltyBarcodeLoadPromise = null;
 let loyaltyLookupPending = false;
 let pendingCatalogPhoto = "";
-let catalogPhotoGeneration = 0;
+let catalogSourceFile = null;
+let catalogPhotoExcluded = false;
 let catalogImageObjectUrl = "";
 let catalogImageZoom = 1;
 let isCatalogPhotoProcessing = false;
@@ -1773,7 +1774,18 @@ async function compressCatalogPhoto(file) {
   let bitmap = null;
   if (typeof createImageBitmap === "function") {
     try {
-      bitmap = await createImageBitmap(file, { resizeWidth: 1200, resizeQuality: "medium" });
+      const sourceImage = document.getElementById("catalog-source-image");
+      if (!sourceImage.naturalWidth || !sourceImage.naturalHeight) {
+        if (sourceImage.complete) throw new Error("Le fichier ne peut pas être lu comme une image.");
+        await new Promise((resolve, reject) => {
+          sourceImage.addEventListener("load", resolve, { once: true });
+          sourceImage.addEventListener("error", () => reject(new Error("Le fichier ne peut pas être lu comme une image.")), { once: true });
+        });
+      }
+      const resizeOptions = sourceImage.naturalWidth >= sourceImage.naturalHeight
+        ? { resizeWidth: Math.min(600, sourceImage.naturalWidth), resizeQuality: "high" }
+        : { resizeHeight: Math.min(600, sourceImage.naturalHeight), resizeQuality: "high" };
+      bitmap = await createImageBitmap(file, resizeOptions);
       image = bitmap;
     } catch (error) {
       console.warn("Réduction de l’image au décodage indisponible; utilisation du décodeur classique.", error);
@@ -1800,10 +1812,7 @@ async function compressCatalogPhoto(file) {
   }
 
   try {
-    let thumbnail = createCatalogJpegDataUrl(image, 400, 0.68);
-    if (thumbnail.length > CATALOG_PHOTO_MAX_DATA_LENGTH) {
-      thumbnail = createCatalogJpegDataUrl(image, 320, 0.5);
-    }
+    const thumbnail = createCatalogJpegDataUrl(image, 600, 0.6);
     if (thumbnail.length > CATALOG_PHOTO_MAX_DATA_LENGTH) {
       throw new Error("Cette image ne peut pas être suffisamment compressée pour le stockage local.");
     }
@@ -1845,11 +1854,10 @@ function updateCatalogPdfControls() {
   const hasPdf = Boolean(catalogPdfDocument);
   document.getElementById("catalog-pdf-previous").disabled = !hasPdf
     || catalogPdfPage <= 1
-    || isCatalogPdfRendering;
+    || isCatalogPdfRendering
+    || isCatalogPhotoProcessing;
   document.getElementById("catalog-pdf-next").disabled = !hasPdf
     || catalogPdfPage >= (catalogPdfDocument?.numPages || 1)
-    || isCatalogPdfRendering;
-  document.getElementById("add-catalog-pdf-page").disabled = !hasPdf
     || isCatalogPdfRendering
     || isCatalogPhotoProcessing;
   const photoActionDisabled = isCatalogPdfLoading
@@ -1857,6 +1865,10 @@ function updateCatalogPdfControls() {
     || isCatalogPhotoProcessing;
   document.getElementById("select-catalog-file").disabled = photoActionDisabled;
   document.getElementById("take-catalog-photo").disabled = photoActionDisabled;
+  document.getElementById("catalog-promo-submit").disabled = isCatalogPhotoProcessing;
+  document.querySelectorAll("#catalog-promo-form input").forEach((input) => {
+    input.disabled = isCatalogPhotoProcessing;
+  });
 }
 
 async function cancelCatalogPdfRender() {
@@ -2022,8 +2034,9 @@ async function processCatalogFile(file) {
       clearCatalogPhotoSelection("Chargement du catalogue PDF…");
       await openCatalogPdf(file);
     } else {
+      clearCatalogPhotoSelection("Affichage de l’image du catalogue…");
       showCatalogSourceImage(file);
-      await processCatalogPhoto(file);
+      setCatalogPhotoStatus("Image affichée. Saisissez manuellement le nom et le prix de la promotion.");
     }
   } catch (error) {
     console.error("Impossible de préparer le fichier du catalogue.", error);
@@ -2032,31 +2045,13 @@ async function processCatalogFile(file) {
   }
 }
 
-async function addCatalogPdfPageAsPromo() {
-  if (!catalogPdfDocument || isCatalogPdfRendering || isCatalogPhotoProcessing) return;
-  try {
-    const canvas = document.getElementById("catalog-pdf-canvas");
-    const pageImage = await new Promise((resolve, reject) => {
-      canvas.toBlob((blob) => {
-        if (blob) resolve(blob);
-        else reject(new Error("La page PDF ne peut pas être convertie en image."));
-      }, "image/jpeg", 0.92);
-    });
-    await processCatalogPhoto(pageImage);
-  } catch (error) {
-    console.error("Impossible d’ajouter la page PDF comme offre.", error);
-    setCatalogPhotoStatus("La page PDF n’a pas pu être convertie en miniature.");
-    showToast("Impossible de préparer cette page PDF.");
-  }
-}
-
 function setCatalogPhotoStatus(message) {
   document.getElementById("catalog-photo-status").textContent = message;
 }
 
 function clearCatalogPhotoSelection(message = "") {
-  catalogPhotoGeneration += 1;
   pendingCatalogPhoto = "";
+  catalogPhotoExcluded = false;
   document.getElementById("catalog-photo-preview").classList.add("hidden");
   document.getElementById("catalog-photo-thumbnail").removeAttribute("src");
   setCatalogPhotoStatus(message);
@@ -2074,11 +2069,13 @@ function clearCatalogSourceImage() {
     URL.revokeObjectURL(catalogImageObjectUrl);
     catalogImageObjectUrl = "";
   }
+  catalogSourceFile = null;
 }
 
 function showCatalogSourceImage(file) {
   clearCatalogSourceImage();
   catalogImageZoom = 1;
+  catalogSourceFile = file;
   catalogImageObjectUrl = URL.createObjectURL(file);
   const image = document.getElementById("catalog-source-image");
   image.onload = () => updateCatalogZoom("image");
@@ -2137,34 +2134,29 @@ function showCatalogPhotoThumbnail(message) {
   setCatalogPhotoStatus(message);
 }
 
-async function processCatalogPhoto(file) {
-  if (!file) return;
-  if ((file.type && !file.type.startsWith("image/")) || !file.size) {
-    setCatalogPhotoStatus("Choisissez un fichier image valide.");
-    showToast("Le fichier choisi n’est pas une image valide.");
-    return;
-  }
-  if (file.size > 20 * 1024 * 1024) {
-    setCatalogPhotoStatus("La photo dépasse la limite de 20 Mo.");
-    showToast("Choisissez une image de moins de 20 Mo.");
-    return;
-  }
-  if (isCatalogPhotoProcessing) return;
-
+async function prepareCatalogPhotoForPromo() {
+  if (pendingCatalogPhoto) return pendingCatalogPhoto;
+  if (catalogPhotoExcluded) return "";
+  if (!catalogSourceFile && !catalogPdfDocument) return "";
   isCatalogPhotoProcessing = true;
   updateCatalogPdfControls();
-  clearCatalogPhotoSelection("Compression de la photo…");
-  const generation = catalogPhotoGeneration;
   try {
-    const thumbnail = await compressCatalogPhoto(file);
-    if (generation !== catalogPhotoGeneration) return;
+    setCatalogPhotoStatus("Compression de la miniature en cours…");
+    const thumbnail = catalogSourceFile
+      ? await compressCatalogPhoto(catalogSourceFile)
+      : createCatalogJpegDataUrl(document.getElementById("catalog-pdf-canvas"), 600, 0.6);
+    if (thumbnail.length > CATALOG_PHOTO_MAX_DATA_LENGTH) {
+      throw new Error("Cette page ne peut pas être suffisamment compressée pour le stockage local.");
+    }
     pendingCatalogPhoto = thumbnail;
-    showCatalogPhotoThumbnail("Page prête. Saisissez manuellement le nom et le prix de la promotion.");
+    catalogSourceFile = null;
+    showCatalogPhotoThumbnail("Miniature 600 px prête. Elle sera jointe à cette promo.");
+    return thumbnail;
   } catch (error) {
-    if (generation !== catalogPhotoGeneration) return;
     console.error("Impossible de compresser la photo du catalogue.", error);
     setCatalogPhotoStatus(`Impossible de préparer la photo : ${String(error?.message || "vérifiez le fichier")}`);
     showToast("La photo n’a pas pu être préparée. Vérifiez le format et la taille du fichier.");
+    throw error;
   } finally {
     isCatalogPhotoProcessing = false;
     updateCatalogPdfControls();
@@ -3106,7 +3098,7 @@ function loadHtml5Qrcode() {
 
 async function startProductScanner() {
   if (isCatalogPhotoProcessing) {
-    showToast("Attendez la fin de la lecture de la photo avant de scanner un article.");
+    showToast("Attendez la fin de la compression de la miniature avant de scanner un article.");
     return;
   }
   const panel = document.getElementById("product-scanner-panel");
@@ -3431,15 +3423,15 @@ document.getElementById("catalog-pdf-next").addEventListener("click", () => {
     showToast("La page PDF n’a pas pu être affichée.");
   });
 });
-document.getElementById("add-catalog-pdf-page").addEventListener("click", addCatalogPdfPageAsPromo);
 document.getElementById("remove-catalog-photo").addEventListener("click", () => {
   clearCatalogPhotoSelection("Miniature retirée. Le nom et le prix saisis sont conservés.");
+  catalogPhotoExcluded = true;
 });
 
-document.getElementById("catalog-promo-form").addEventListener("submit", (event) => {
+document.getElementById("catalog-promo-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (isCatalogPhotoProcessing) {
-    showToast("Attendez la fin de la lecture de la photo avant d’ajouter la promo.");
+    showToast("Attendez la fin de la compression de la miniature avant d’ajouter la promo.");
     return;
   }
   const form = event.currentTarget;
@@ -3449,6 +3441,12 @@ document.getElementById("catalog-promo-form").addEventListener("submit", (event)
   const price = Number(rawPrice.replace(",", "."));
   if (!text || !rawPrice || !Number.isFinite(price) || price < 0) {
     showToast("Saisissez le nom du produit et un prix valide, égal ou supérieur à 0 €.");
+    return;
+  }
+  let photo = "";
+  try {
+    photo = await prepareCatalogPhotoForPromo();
+  } catch {
     return;
   }
   const packageInfo = parsePackageQuantity(text);
@@ -3462,7 +3460,7 @@ document.getElementById("catalog-promo-form").addEventListener("submit", (event)
     packageUnit: packageInfo ? packageInfo.packageUnit : "",
     packageSource: packageInfo ? "manual" : "",
     packaging: "",
-    ...(pendingCatalogPhoto ? { photo: pendingCatalogPhoto } : {})
+    ...(photo ? { photo } : {})
   };
   const previousShoppingItems = shoppingItems;
   shoppingItems = [...shoppingItems, item];
@@ -3554,7 +3552,7 @@ document.getElementById("scanned-product-price-later").addEventListener("click",
 document.getElementById("shopping-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (isCatalogPhotoProcessing) {
-    showToast("Attendez la fin de la lecture de la photo avant d’ajouter l’article.");
+    showToast("Attendez la fin de la compression de la miniature avant d’ajouter l’article.");
     return;
   }
   const form = event.currentTarget;

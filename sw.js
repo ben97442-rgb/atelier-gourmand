@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "atelier-gourmand-";
-const SHELL_CACHE = `${CACHE_PREFIX}shell-v6`;
+const SHELL_CACHE = `${CACHE_PREFIX}shell-v7`;
 const RUNTIME_CACHE = `${CACHE_PREFIX}runtime-v1`;
 const APP_SHELL = [
   "./index.html",
@@ -13,7 +13,6 @@ const REMOTE_ASSET_HOSTS = new Set([
   "cdn.jsdelivr.net",
   "fonts.googleapis.com",
   "fonts.gstatic.com",
-  "tessdata.projectnaptha.com",
   "unpkg.com",
   "www.gstatic.com"
 ]);
