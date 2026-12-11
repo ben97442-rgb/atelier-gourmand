@@ -43,9 +43,14 @@ const LOYALTY_CARDS_KEY = "le-carnet-cartes-fidelite-v1";
 const LOYALTY_CARDS_UPDATED_KEY = "le-carnet-cartes-fidelite-updated-v1";
 const HTML5_QR_CODE_URL = "https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js";
 const JS_BARCODE_URL = "https://cdn.jsdelivr.net/npm/jsbarcode@3.12.1/dist/JsBarcode.all.min.js";
-const PDF_JS_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js";
-const PDF_JS_WORKER_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
 const CATALOG_PHOTO_MAX_DATA_LENGTH = 350_000;
+const DEFAULT_CATALOG_URL = "https://lapub.re/";
+const STORE_CATALOG_URLS = {
+  "leclerc": "https://www.e-leclerc.re/index.php/page/catalogues-reunion",
+  "carrefour": "https://www.carrefour-reunion.com/catalogues/carrefour",
+  "run market": "https://runmarket.re/",
+  "super u": "https://www.magasins-u.re/catalogues/"
+};
 const WEEK_DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
 const WEEK_DAY_ABBREVIATIONS = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
 const MEALS = [{ id: "midi", label: "Midi" }, { id: "soir", label: "Soir" }];
@@ -136,17 +141,9 @@ let catalogSourceFile = null;
 let catalogPhotoExcluded = false;
 let catalogImageObjectUrl = "";
 let catalogImageZoom = 1;
+let catalogImageFiles = [];
+let catalogImageIndex = 0;
 let isCatalogPhotoProcessing = false;
-let pdfJsLoadPromise = null;
-let catalogPdfDocument = null;
-let catalogPdfLoadingTask = null;
-let catalogPdfRenderTask = null;
-let catalogPdfPage = 1;
-let catalogPdfGeneration = 0;
-let catalogPdfRenderGeneration = 0;
-let isCatalogPdfLoading = false;
-let isCatalogPdfRendering = false;
-let catalogPdfZoom = 1;
 let privateShoppingLoadGeneration = 0;
 let privateShoppingSyncReadyUid = "";
 let privateShoppingSyncTimer = 0;
@@ -1822,227 +1819,54 @@ async function compressCatalogPhoto(file) {
   }
 }
 
-function loadPdfJs() {
-  if (window.pdfjsLib) {
-    window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDF_JS_WORKER_URL;
-    return Promise.resolve(window.pdfjsLib);
-  }
-  if (pdfJsLoadPromise) return pdfJsLoadPromise;
-  pdfJsLoadPromise = new Promise((resolve, reject) => {
-    const script = document.createElement("script");
-    script.src = PDF_JS_URL;
-    script.async = true;
-    script.onload = () => {
-      if (window.pdfjsLib) {
-        window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDF_JS_WORKER_URL;
-        resolve(window.pdfjsLib);
-      } else {
-        pdfJsLoadPromise = null;
-        reject(new Error("PDF.js n’a pas fourni son lecteur."));
-      }
-    };
-    script.onerror = () => {
-      pdfJsLoadPromise = null;
-      reject(new Error("PDF.js n’a pas pu être téléchargé."));
-    };
-    document.head.appendChild(script);
-  });
-  return pdfJsLoadPromise;
-}
-
-function updateCatalogPdfControls() {
-  const hasPdf = Boolean(catalogPdfDocument);
-  document.getElementById("catalog-pdf-previous").disabled = !hasPdf
-    || catalogPdfPage <= 1
-    || isCatalogPdfRendering
+function updateCatalogImageControls() {
+  const hasImages = catalogImageFiles.length > 0;
+  document.getElementById("catalog-image-previous").disabled = !hasImages
+    || catalogImageIndex <= 0
     || isCatalogPhotoProcessing;
-  document.getElementById("catalog-pdf-next").disabled = !hasPdf
-    || catalogPdfPage >= (catalogPdfDocument?.numPages || 1)
-    || isCatalogPdfRendering
+  document.getElementById("catalog-image-next").disabled = !hasImages
+    || catalogImageIndex >= catalogImageFiles.length - 1
     || isCatalogPhotoProcessing;
-  const photoActionDisabled = isCatalogPdfLoading
-    || isCatalogPdfRendering
-    || isCatalogPhotoProcessing;
-  document.getElementById("select-catalog-file").disabled = photoActionDisabled;
-  document.getElementById("take-catalog-photo").disabled = photoActionDisabled;
+  document.getElementById("catalog-image-page-status").textContent = hasImages
+    ? `Image ${catalogImageIndex + 1} / ${catalogImageFiles.length}`
+    : "";
+  document.getElementById("import-catalog-photos").disabled = isCatalogPhotoProcessing;
+  document.getElementById("take-catalog-photo").disabled = isCatalogPhotoProcessing;
   document.getElementById("catalog-promo-submit").disabled = isCatalogPhotoProcessing;
   document.querySelectorAll("#catalog-promo-form input").forEach((input) => {
     input.disabled = isCatalogPhotoProcessing;
   });
 }
 
-async function cancelCatalogPdfRender() {
-  const renderTask = catalogPdfRenderTask;
-  if (!renderTask) return;
-  catalogPdfRenderTask = null;
-  try {
-    renderTask.cancel();
-    await renderTask.promise;
-  } catch (error) {
-    if (error?.name !== "RenderingCancelledException") throw error;
-  }
+function showCatalogImageAt(index) {
+  if (index < 0 || index >= catalogImageFiles.length || isCatalogPhotoProcessing) return;
+  catalogImageIndex = index;
+  document.getElementById("catalog-promo-form").reset();
+  clearCatalogPhotoSelection();
+  showCatalogSourceImage(catalogImageFiles[index]);
+  document.getElementById("catalog-photo-panel").classList.remove("hidden");
+  setCatalogPhotoStatus("Image affichée. Saisissez manuellement le nom et le prix de la promotion.");
+  updateCatalogImageControls();
 }
 
-async function closeCatalogPdf() {
-  catalogPdfGeneration += 1;
-  catalogPdfRenderGeneration += 1;
-  isCatalogPdfLoading = false;
-  try {
-    await cancelCatalogPdfRender();
-  } catch (error) {
-    console.error("Impossible d’arrêter le rendu PDF précédent.", error);
-  }
-  isCatalogPdfRendering = false;
-  const loadingTask = catalogPdfLoadingTask;
-  catalogPdfLoadingTask = null;
-  if (loadingTask) {
-    try {
-      await loadingTask.destroy();
-    } catch (error) {
-      console.warn("Impossible de libérer le chargement PDF précédent.", error);
-    }
-  }
-  const pdfDocument = catalogPdfDocument;
-  catalogPdfDocument = null;
-  if (pdfDocument) {
-    try {
-      await pdfDocument.destroy();
-    } catch (error) {
-      console.warn("Impossible de libérer le document PDF précédent.", error);
-    }
-  }
-  catalogPdfPage = 1;
-  const canvas = document.getElementById("catalog-pdf-canvas");
-  canvas.width = 0;
-  canvas.height = 0;
-  document.getElementById("catalog-pdf-viewer").classList.add("hidden");
-  updateCatalogPdfControls();
-}
-
-async function renderCatalogPdfPage(pageNumber) {
-  if (!catalogPdfDocument || pageNumber < 1 || pageNumber > catalogPdfDocument.numPages) return;
-  const pageChanged = pageNumber !== catalogPdfPage;
-  const generation = ++catalogPdfRenderGeneration;
-  isCatalogPdfRendering = true;
-  updateCatalogPdfControls();
-  document.getElementById("catalog-pdf-page-status").textContent = `Chargement de la page ${pageNumber}…`;
-  try {
-    await cancelCatalogPdfRender();
-    if (generation !== catalogPdfRenderGeneration || !catalogPdfDocument) return;
-    const page = await catalogPdfDocument.getPage(pageNumber);
-    if (generation !== catalogPdfRenderGeneration || !catalogPdfDocument) return;
-    const baseViewport = page.getViewport({ scale: 1 });
-    const scale = Math.min(1.6, 1400 / Math.max(baseViewport.width, baseViewport.height)) * catalogPdfZoom;
-    const viewport = page.getViewport({ scale });
-    const canvas = document.getElementById("catalog-pdf-canvas");
-    const context = canvas.getContext("2d", { alpha: false });
-    if (!context) throw new Error("Le navigateur ne peut pas afficher la page PDF.");
-    canvas.width = Math.ceil(viewport.width);
-    canvas.height = Math.ceil(viewport.height);
-    const renderTask = page.render({ canvasContext: context, viewport });
-    catalogPdfRenderTask = renderTask;
-    try {
-      await renderTask.promise;
-    } catch (error) {
-      if (error?.name === "RenderingCancelledException" && generation !== catalogPdfRenderGeneration) return;
-      throw error;
-    } finally {
-      if (catalogPdfRenderTask === renderTask) catalogPdfRenderTask = null;
-    }
-    if (generation !== catalogPdfRenderGeneration || !catalogPdfDocument) return;
-    catalogPdfPage = pageNumber;
-    document.getElementById("catalog-pdf-page-status").textContent =
-      `Page ${catalogPdfPage} / ${catalogPdfDocument.numPages}`;
-    if (pageChanged) {
-      document.getElementById("catalog-promo-form").reset();
-      clearCatalogPhotoSelection(`Page ${catalogPdfPage} affichée. Renseignez manuellement le produit et son prix.`);
-    }
-    updateCatalogZoom("pdf");
-  } finally {
-    if (generation === catalogPdfRenderGeneration) {
-      isCatalogPdfRendering = false;
-      updateCatalogPdfControls();
-    }
-  }
-}
-
-async function openCatalogPdf(file) {
-  const generation = ++catalogPdfGeneration;
-  catalogPdfZoom = 1;
-  isCatalogPdfLoading = true;
-  updateCatalogPdfControls();
-  setCatalogPhotoStatus("Chargement du catalogue PDF…");
-  let loadingTask = null;
-  try {
-    const pdfjs = await loadPdfJs();
-    if (generation !== catalogPdfGeneration) return;
-    const data = new Uint8Array(await file.arrayBuffer());
-    if (generation !== catalogPdfGeneration) return;
-    loadingTask = pdfjs.getDocument({ data });
-    catalogPdfLoadingTask = loadingTask;
-    const pdfDocument = await loadingTask.promise;
-    if (generation !== catalogPdfGeneration) {
-      await pdfDocument.destroy();
-      return;
-    }
-    catalogPdfLoadingTask = null;
-    catalogPdfDocument = pdfDocument;
-    catalogPdfPage = 1;
-    document.getElementById("catalog-pdf-viewer").classList.remove("hidden");
-    setCatalogPhotoStatus("Parcourez le catalogue, puis notez manuellement les produits et leurs prix.");
-    await renderCatalogPdfPage(1);
-  } catch (error) {
-    if (generation !== catalogPdfGeneration) return;
-    console.error("Impossible d’ouvrir le catalogue PDF.", error);
-    setCatalogPhotoStatus("Impossible d’ouvrir ce PDF. Vérifiez le fichier puis réessayez.");
-    showToast("Le catalogue PDF n’a pas pu être ouvert.");
-  } finally {
-    if (catalogPdfLoadingTask === loadingTask) catalogPdfLoadingTask = null;
-    if (generation === catalogPdfGeneration) {
-      isCatalogPdfLoading = false;
-      updateCatalogPdfControls();
-    }
-  }
-}
-
-async function processCatalogFile(file) {
-  if (!file) return;
-  if (isCatalogPdfLoading || isCatalogPdfRendering || isCatalogPhotoProcessing) {
+function processCatalogFiles(files) {
+  const selectedFiles = Array.from(files);
+  if (!selectedFiles.length) return;
+  if (isCatalogPhotoProcessing) {
     showToast("Attendez la fin du traitement avant de choisir un autre fichier.");
     return;
   }
-  const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name || "");
-  const isImage = file.type.startsWith("image/");
-  if (!isPdf && !isImage) {
-    document.getElementById("catalog-photo-panel").classList.remove("hidden");
-    setCatalogPhotoStatus("Choisissez une image ou un fichier PDF.");
-    showToast("Ce type de fichier n’est pas pris en charge.");
+  if (selectedFiles.some((file) => !file.type.toLocaleLowerCase("fr").startsWith("image/"))) {
+    showToast("Sélectionnez uniquement des images de catalogue.");
     return;
   }
-  if (!file.size || file.size > 50 * 1024 * 1024) {
-    document.getElementById("catalog-photo-panel").classList.remove("hidden");
-    setCatalogPhotoStatus("Le fichier est vide ou dépasse la limite de 50 Mo.");
-    showToast("Choisissez un fichier non vide de moins de 50 Mo.");
+  if (selectedFiles.some((file) => !file.size || file.size > 50 * 1024 * 1024)) {
+    showToast("Chaque image doit être non vide et faire moins de 50 Mo.");
     return;
   }
-  document.getElementById("catalog-photo-panel").classList.remove("hidden");
-  try {
-    await closeCatalogPdf();
-    document.getElementById("catalog-promo-form").reset();
-    if (isPdf) {
-      clearCatalogSourceImage();
-      clearCatalogPhotoSelection("Chargement du catalogue PDF…");
-      await openCatalogPdf(file);
-    } else {
-      clearCatalogPhotoSelection("Affichage de l’image du catalogue…");
-      showCatalogSourceImage(file);
-      setCatalogPhotoStatus("Image affichée. Saisissez manuellement le nom et le prix de la promotion.");
-    }
-  } catch (error) {
-    console.error("Impossible de préparer le fichier du catalogue.", error);
-    setCatalogPhotoStatus("Impossible de préparer ce fichier. Vérifiez le fichier puis réessayez.");
-    showToast("Le fichier du catalogue n’a pas pu être préparé.");
-  }
+  catalogImageFiles = selectedFiles;
+  catalogImageIndex = 0;
+  showCatalogImageAt(0);
 }
 
 function setCatalogPhotoStatus(message) {
@@ -2078,7 +1902,7 @@ function showCatalogSourceImage(file) {
   catalogSourceFile = file;
   catalogImageObjectUrl = URL.createObjectURL(file);
   const image = document.getElementById("catalog-source-image");
-  image.onload = () => updateCatalogZoom("image");
+  image.onload = updateCatalogZoom;
   image.onerror = () => {
     setCatalogPhotoStatus("L’image du catalogue n’a pas pu être affichée.");
     showToast("Impossible d’afficher cette image de catalogue.");
@@ -2087,44 +1911,25 @@ function showCatalogSourceImage(file) {
   document.getElementById("catalog-image-viewer").classList.remove("hidden");
 }
 
-function updateCatalogZoom(type) {
-  const isImage = type === "image";
-  const zoom = isImage ? catalogImageZoom : catalogPdfZoom;
-  const prefix = isImage ? "catalog-image" : "catalog-pdf";
-  document.getElementById(`${prefix}-zoom-status`).textContent = `${Math.round(zoom * 100)} %`;
-  document.getElementById(`${prefix}-zoom-out`).disabled = zoom <= 0.5;
-  document.getElementById(`${prefix}-zoom-in`).disabled = zoom >= 3;
-
-  const frame = document.getElementById(isImage ? "catalog-image-frame" : "catalog-pdf-page-frame");
-  const image = isImage ? document.getElementById("catalog-source-image") : null;
-  const canvas = isImage ? null : document.getElementById("catalog-pdf-canvas");
-  const width = isImage ? image.naturalWidth : canvas.width / catalogPdfZoom;
-  const height = isImage ? image.naturalHeight : canvas.height / catalogPdfZoom;
+function updateCatalogZoom() {
+  document.getElementById("catalog-image-zoom-status").textContent = `${Math.round(catalogImageZoom * 100)} %`;
+  document.getElementById("catalog-image-zoom-out").disabled = catalogImageZoom <= 0.5;
+  document.getElementById("catalog-image-zoom-in").disabled = catalogImageZoom >= 3;
+  const frame = document.getElementById("catalog-image-frame");
+  const image = document.getElementById("catalog-source-image");
+  const width = image.naturalWidth;
+  const height = image.naturalHeight;
   if (!width || !height || !frame.clientWidth) return;
   const fitScale = Math.min(frame.clientWidth / width, (window.innerHeight * 0.76) / height);
-  const displayScale = fitScale * zoom;
-  if (isImage) {
-    image.style.width = `${Math.round(width * displayScale)}px`;
-    image.style.height = `${Math.round(height * displayScale)}px`;
-  } else {
-    canvas.style.width = `${Math.round(width * displayScale)}px`;
-    canvas.style.height = `${Math.round(height * displayScale)}px`;
-  }
+  const displayScale = fitScale * catalogImageZoom;
+  image.style.width = `${Math.round(width * displayScale)}px`;
+  image.style.height = `${Math.round(height * displayScale)}px`;
 }
 
-function setCatalogZoom(type, zoom) {
+function setCatalogZoom(zoom) {
   const boundedZoom = Math.min(3, Math.max(0.5, Math.round(zoom * 100) / 100));
-  if (type === "image") {
-    catalogImageZoom = boundedZoom;
-    updateCatalogZoom("image");
-    return;
-  }
-  catalogPdfZoom = boundedZoom;
-  renderCatalogPdfPage(catalogPdfPage).catch((error) => {
-    console.error("Impossible d’afficher le PDF avec ce niveau de zoom.", error);
-    setCatalogPhotoStatus("Impossible de modifier le zoom du catalogue PDF.");
-    showToast("Le zoom du catalogue PDF a échoué.");
-  });
+  catalogImageZoom = boundedZoom;
+  updateCatalogZoom();
 }
 
 function showCatalogPhotoThumbnail(message) {
@@ -2137,14 +1942,12 @@ function showCatalogPhotoThumbnail(message) {
 async function prepareCatalogPhotoForPromo() {
   if (pendingCatalogPhoto) return pendingCatalogPhoto;
   if (catalogPhotoExcluded) return "";
-  if (!catalogSourceFile && !catalogPdfDocument) return "";
+  if (!catalogSourceFile) return "";
   isCatalogPhotoProcessing = true;
-  updateCatalogPdfControls();
+  updateCatalogImageControls();
   try {
     setCatalogPhotoStatus("Compression de la miniature en cours…");
-    const thumbnail = catalogSourceFile
-      ? await compressCatalogPhoto(catalogSourceFile)
-      : createCatalogJpegDataUrl(document.getElementById("catalog-pdf-canvas"), 600, 0.6);
+    const thumbnail = await compressCatalogPhoto(catalogSourceFile);
     if (thumbnail.length > CATALOG_PHOTO_MAX_DATA_LENGTH) {
       throw new Error("Cette page ne peut pas être suffisamment compressée pour le stockage local.");
     }
@@ -2159,7 +1962,7 @@ async function prepareCatalogPhotoForPromo() {
     throw error;
   } finally {
     isCatalogPhotoProcessing = false;
-    updateCatalogPdfControls();
+    updateCatalogImageControls();
   }
 }
 
@@ -3367,61 +3170,47 @@ document.getElementById("import-form").addEventListener("submit", async (event) 
     : "Recette importée dans le carnet partagé !");
 });
 
-document.getElementById("select-catalog-file").addEventListener("click", () => {
-  if (!isCatalogPdfLoading && !isCatalogPdfRendering && !isCatalogPhotoProcessing) {
+document.getElementById("open-store-catalogues").addEventListener("click", () => {
+  const catalogueUrl = STORE_CATALOG_URLS[currentStore.toLocaleLowerCase("fr")] || DEFAULT_CATALOG_URL;
+  window.open(catalogueUrl, "_blank", "noopener,noreferrer");
+});
+document.getElementById("import-catalog-photos").addEventListener("click", () => {
+  if (!isCatalogPhotoProcessing) {
     saveActiveView("shopping");
-    document.getElementById("catalog-file-input").click();
+    document.getElementById("catalog-photos-input").click();
   }
 });
 document.getElementById("take-catalog-photo").addEventListener("click", () => {
-  if (!isCatalogPdfLoading && !isCatalogPdfRendering && !isCatalogPhotoProcessing) {
+  if (!isCatalogPhotoProcessing) {
     saveActiveView("shopping");
     document.getElementById("catalog-camera-input").click();
   }
 });
-["catalog-file-input", "catalog-camera-input"].forEach((inputId) => {
+["catalog-photos-input", "catalog-camera-input"].forEach((inputId) => {
   document.getElementById(inputId).addEventListener("change", (event) => {
     const input = event.currentTarget;
-    const file = input.files && input.files[0];
+    const files = Array.from(input.files || []);
     input.value = "";
-    if (file) processCatalogFile(file);
+    if (files.length) processCatalogFiles(files);
   });
 });
 document.getElementById("catalog-image-zoom-out").addEventListener("click", () => {
-  setCatalogZoom("image", catalogImageZoom - 0.25);
+  setCatalogZoom(catalogImageZoom - 0.25);
 });
 document.getElementById("catalog-image-zoom-in").addEventListener("click", () => {
-  setCatalogZoom("image", catalogImageZoom + 0.25);
+  setCatalogZoom(catalogImageZoom + 0.25);
 });
 document.getElementById("catalog-image-zoom-reset").addEventListener("click", () => {
-  setCatalogZoom("image", 1);
+  setCatalogZoom(1);
 });
-document.getElementById("catalog-pdf-zoom-out").addEventListener("click", () => {
-  setCatalogZoom("pdf", catalogPdfZoom - 0.25);
+document.getElementById("catalog-image-previous").addEventListener("click", () => {
+  showCatalogImageAt(catalogImageIndex - 1);
 });
-document.getElementById("catalog-pdf-zoom-in").addEventListener("click", () => {
-  setCatalogZoom("pdf", catalogPdfZoom + 0.25);
-});
-document.getElementById("catalog-pdf-zoom-reset").addEventListener("click", () => {
-  setCatalogZoom("pdf", 1);
+document.getElementById("catalog-image-next").addEventListener("click", () => {
+  showCatalogImageAt(catalogImageIndex + 1);
 });
 window.addEventListener("resize", () => {
-  updateCatalogZoom("image");
-  updateCatalogZoom("pdf");
-});
-document.getElementById("catalog-pdf-previous").addEventListener("click", () => {
-  renderCatalogPdfPage(catalogPdfPage - 1).catch((error) => {
-    console.error("Impossible d’afficher la page PDF précédente.", error);
-    setCatalogPhotoStatus("Impossible d’afficher cette page PDF.");
-    showToast("La page PDF n’a pas pu être affichée.");
-  });
-});
-document.getElementById("catalog-pdf-next").addEventListener("click", () => {
-  renderCatalogPdfPage(catalogPdfPage + 1).catch((error) => {
-    console.error("Impossible d’afficher la page PDF suivante.", error);
-    setCatalogPhotoStatus("Impossible d’afficher cette page PDF.");
-    showToast("La page PDF n’a pas pu être affichée.");
-  });
+  updateCatalogZoom();
 });
 document.getElementById("remove-catalog-photo").addEventListener("click", () => {
   clearCatalogPhotoSelection("Miniature retirée. Le nom et le prix saisis sont conservés.");
