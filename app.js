@@ -571,17 +571,24 @@ function safeUrl(value) {
 }
 
 function findRecipeJsonLd(value) {
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const recipe = findRecipeJsonLd(item);
-      if (recipe) return recipe;
+  const pending = Array.isArray(value) ? [...value] : [value];
+  const visited = new Set();
+  for (let cursor = 0; cursor < pending.length; cursor += 1) {
+    const item = pending[cursor];
+    if (Array.isArray(item)) {
+      pending.push(...item);
+      continue;
     }
-    return null;
+    if (!item || typeof item !== "object" || visited.has(item)) continue;
+    visited.add(item);
+    const types = Array.isArray(item["@type"]) ? item["@type"] : [item["@type"]];
+    if (types.some((type) => typeof type === "string" && type.toLowerCase().split(/[\/#]/).pop() === "recipe")) {
+      return item;
+    }
+    if (item["@graph"]) pending.push(item["@graph"]);
+    if (item.mainEntity) pending.push(item.mainEntity);
   }
-  if (!value || typeof value !== "object") return null;
-  const types = Array.isArray(value["@type"]) ? value["@type"] : [value["@type"]];
-  if (types.some((type) => typeof type === "string" && type.split("/").pop() === "Recipe")) return value;
-  return findRecipeJsonLd(value["@graph"]);
+  return null;
 }
 
 function recipeInstructionLines(instructions) {
@@ -641,21 +648,41 @@ function applySharedRecipeData(recipe, sourceUrl) {
 }
 
 async function fetchSharedRecipe(url) {
-  const endpoint = `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`;
-  const response = await fetch(endpoint);
-  if (!response.ok) throw new Error(`Le service d’import a répondu (${response.status}).`);
-  const html = await response.text();
-  if (html.length > 5_000_000) throw new Error("La page de recette est trop volumineuse.");
-  const page = new DOMParser().parseFromString(html, "text/html");
-  for (const script of page.querySelectorAll('script[type="application/ld+json"]')) {
+  const relays = [
+    {
+      name: "AllOrigins",
+      endpoint: `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`
+    },
+    {
+      name: "corsproxy.io",
+      endpoint: `https://corsproxy.io/?url=${encodeURIComponent(url)}`
+    }
+  ];
+  const failures = [];
+
+  for (const relay of relays) {
     try {
-      const recipe = findRecipeJsonLd(JSON.parse(script.textContent));
-      if (recipe) return recipe;
+      const response = await fetch(relay.endpoint);
+      if (!response.ok) throw new Error(`réponse HTTP ${response.status}`);
+      const html = await response.text();
+      if (html.length > 5_000_000) throw new Error("la page de recette est trop volumineuse");
+
+      const page = new DOMParser().parseFromString(html, "text/html");
+      for (const script of page.querySelectorAll('script[type="application/ld+json"]')) {
+        try {
+          const recipe = findRecipeJsonLd(JSON.parse(script.textContent));
+          if (recipe) return recipe;
+        } catch (error) {
+          console.warn("Un bloc JSON-LD de la page partagée est invalide.", error);
+        }
+      }
+      throw new Error("aucune recette Schema.org exploitable n’a été trouvée");
     } catch (error) {
-      console.warn("Un bloc JSON-LD de la page partagée est invalide.", error);
+      failures.push(`${relay.name} : ${error.message || error}`);
+      console.warn(`Échec de l’extraction via ${relay.name}.`, error);
     }
   }
-  throw new Error("Aucune recette Schema.org exploitable n’a été trouvée sur cette page.");
+  throw new Error(`Les relais n’ont pas permis d’extraire la recette. ${failures.join(" ; ")}`);
 }
 
 async function initializeShareTarget() {
