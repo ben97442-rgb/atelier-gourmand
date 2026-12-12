@@ -259,6 +259,7 @@ h1 em { color: #628364; font-weight: 500; }
 .loyalty-dialog::backdrop { background: #16231bb8; backdrop-filter: blur(2px); }
 .loyalty-dialog-content { padding: 30px; }
 .loyalty-dialog-content > h2 { margin: 0 0 8px; font-family: var(--serif); font-size: 28px; }
+.loyalty-dialog-content > #toggle-loyalty-cards-view { margin: 0 0 12px; }
 .loyalty-privacy-note { margin: 0 0 18px; color: #8d958c; font-size: 10px; }
 .loyalty-dialog-content > #add-loyalty-card { margin-bottom: 14px; }
 .loyalty-card-form { display: grid; gap: 12px; padding: 16px; border: 1px solid #e9e8e1; border-radius: 8px; background: #fafaf7; }
@@ -268,6 +269,12 @@ h1 em { color: #628364; font-weight: 500; }
 .loyalty-scanner-panel { margin-top: 13px; padding: 12px; border: 1px solid #e8e7e0; border-radius: 8px; background: #fafaf7; }
 #loyalty-scanner-reader { max-width: 520px; margin: 0 auto; overflow: hidden; border-radius: 6px; }
 .loyalty-cards-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 13px; margin-top: 18px; }
+.loyalty-cards-list.is-current-store { grid-template-columns: minmax(0, 1fr); }
+.loyalty-cards-list.is-current-store .loyalty-card { padding: 22px; }
+.loyalty-cards-list.is-current-store .loyalty-card-head h3 { font-size: 22px; }
+.loyalty-cards-list.is-current-store .loyalty-card-number { font-size: 13px; }
+.loyalty-cards-list.is-current-store .loyalty-barcode-frame { min-height: 150px; }
+.loyalty-cards-list.is-current-store .loyalty-barcode-frame svg { max-height: 180px; }
 .loyalty-empty { grid-column: 1 / -1; margin: 0; color: #8d958c; font-size: 11px; }
 .loyalty-card { min-width: 0; padding: 14px; border: 1px solid #e9e8e1; border-radius: 9px; background: #fff; }
 .loyalty-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }

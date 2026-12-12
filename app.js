@@ -116,6 +116,7 @@ let loyaltyCards = loadJson(LOYALTY_CARDS_KEY, []);
 let loyaltyCardsUpdatedAt = loadJson(LOYALTY_CARDS_UPDATED_KEY, "");
 if (typeof loyaltyCardsUpdatedAt !== "string") loyaltyCardsUpdatedAt = "";
 let loyaltyCardsRevision = 0;
+let loyaltyCardsShowAll = false;
 let selectedCategory = "Toutes";
 let selectedPhoto = "";
 let selectedImportPhoto = "";
@@ -2455,11 +2456,22 @@ function loadJsBarcode() {
 
 function renderLoyaltyCards() {
   const list = document.getElementById("loyalty-cards-list");
-  if (!loyaltyCards.length) {
-    list.innerHTML = '<p class="loyalty-empty">Aucune carte enregistrée pour le moment.</p>';
+  const toggleButton = document.getElementById("toggle-loyalty-cards-view");
+  const displayedCards = loyaltyCardsShowAll
+    ? loyaltyCards
+    : loyaltyCards.filter((card) => card.store === currentStore);
+  toggleButton.classList.toggle("hidden", loyaltyCards.length === 0);
+  toggleButton.textContent = loyaltyCardsShowAll
+    ? `Voir la carte de ${currentStore}`
+    : "Voir toutes mes cartes";
+  list.classList.toggle("is-current-store", !loyaltyCardsShowAll);
+  if (!displayedCards.length) {
+    list.innerHTML = loyaltyCards.length
+      ? `<p class="loyalty-empty">Aucune carte enregistrée chez ${escapeHtml(currentStore)}.</p>`
+      : '<p class="loyalty-empty">Aucune carte enregistrée pour le moment.</p>';
     return;
   }
-  list.innerHTML = loyaltyCards.map((card) => `
+  list.innerHTML = displayedCards.map((card) => `
     <article class="loyalty-card">
       <div class="loyalty-card-head">
         <h3>${escapeHtml(card.store)}</h3>
@@ -2489,7 +2501,7 @@ function renderLoyaltyCards() {
     return;
   }
   list.querySelectorAll("[data-loyalty-barcode]").forEach((svg) => {
-    const card = loyaltyCards.find((entry) => entry.id === svg.dataset.loyaltyBarcode);
+    const card = displayedCards.find((entry) => entry.id === svg.dataset.loyaltyBarcode);
     if (!card) return;
     try {
       window.JsBarcode(svg, card.number, {
@@ -2658,6 +2670,7 @@ async function openLoyaltyCards() {
   }
   renderStoreControls();
   const dialog = document.getElementById("loyalty-cards-dialog");
+  loyaltyCardsShowAll = false;
   dialog.showModal();
   setLoyaltyFormVisible(loyaltyCards.length === 0);
   renderLoyaltyCardsAndLoadBarcode();
@@ -3705,6 +3718,9 @@ document.getElementById("shopping-store").addEventListener("change", () => {
     renderStoreControls();
   }
   renderShopping();
+  if (document.getElementById("loyalty-cards-dialog").open) {
+    renderLoyaltyCardsAndLoadBarcode();
+  }
   schedulePrivateShoppingSync();
 });
 
@@ -3740,10 +3756,17 @@ document.getElementById("custom-store-form").addEventListener("submit", (event) 
   event.currentTarget.classList.add("hidden");
   renderStoreControls();
   renderShopping();
+  if (document.getElementById("loyalty-cards-dialog").open) {
+    renderLoyaltyCardsAndLoadBarcode();
+  }
   schedulePrivateShoppingSync();
 });
 
 document.getElementById("open-loyalty-cards").addEventListener("click", openLoyaltyCards);
+document.getElementById("toggle-loyalty-cards-view").addEventListener("click", () => {
+  loyaltyCardsShowAll = !loyaltyCardsShowAll;
+  renderLoyaltyCardsAndLoadBarcode();
+});
 document.getElementById("add-loyalty-card").addEventListener("click", () => {
   setLoyaltyFormVisible(true);
   document.getElementById("loyalty-store").focus();
