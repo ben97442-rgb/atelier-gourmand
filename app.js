@@ -154,6 +154,9 @@ let isProductScannerStarting = false;
 let scannedPriceItemId = "";
 let scannedPriceBarcode = "";
 let scannedPriceStore = "";
+let scannedPriceProduct = null;
+let openPricesPrice = null;
+let openPricesRequestController = null;
 
 if (!Array.isArray(recipes)) {
   recipes = starterRecipes;
@@ -2987,17 +2990,110 @@ function openScannedProductPrice(item, barcode = "") {
   const form = document.getElementById("scanned-product-price-form");
   const product = item || { id: "", text: "", barcode };
   const currentPrice = getStorePrice(product);
+  if (openPricesRequestController) openPricesRequestController.abort();
+  openPricesPrice = null;
   scannedPriceItemId = item?.id || "";
   scannedPriceBarcode = String(barcode || item?.barcode || "");
   scannedPriceStore = currentStore;
+  scannedPriceProduct = product;
   document.getElementById("scanned-product-dialog-title").textContent = item?.text || "Produit scanné";
   document.getElementById("scanned-product-barcode").value = scannedPriceBarcode;
   document.getElementById("scanned-product-store").textContent = scannedPriceStore;
-  document.getElementById("scanned-product-comparison").innerHTML = getArticlePriceComparison(product);
   form.elements.namedItem("name").value = item?.text || "";
   form.elements.namedItem("price").value = currentPrice === null ? "" : currentPrice.toFixed(2);
   dialog.showModal();
+  updateScannedPriceWarning();
   form.elements.namedItem("name").focus();
+  if (/^\d{8,14}$/.test(scannedPriceBarcode)) {
+    void loadOpenPricesLatestPrice(scannedPriceBarcode);
+  }
+}
+
+function updateScannedPriceWarning() {
+  const warning = document.getElementById("scanned-price-warning");
+  const form = document.getElementById("scanned-product-price-form");
+  const rawPrice = String(form.elements.namedItem("price").value || "").trim();
+  const typedPrice = rawPrice ? Number(rawPrice) : NaN;
+  const currentPrice = Number.isFinite(typedPrice) && typedPrice >= 0
+    ? typedPrice
+    : scannedPriceProduct
+      ? getStorePrice(scannedPriceProduct, scannedPriceStore)
+      : null;
+  const currentStoreKey = scannedPriceStore.trim().toLocaleLowerCase("fr");
+  const record = scannedPriceProduct ? getPriceRecord(scannedPriceProduct) : null;
+  const historicalPrices = record && Array.isArray(record.prices)
+    ? record.prices.filter((entry) => entry && typeof entry.store === "string"
+      && entry.store.trim().toLocaleLowerCase("fr") !== currentStoreKey
+      && Number.isFinite(Number(entry.price)) && Number(entry.price) >= 0)
+      .map((entry) => ({ price: Number(entry.price), store: entry.store.trim() }))
+    : [];
+  if (openPricesPrice
+    && openPricesPrice.barcode === scannedPriceBarcode
+    && openPricesPrice.store.trim().toLocaleLowerCase("fr") !== currentStoreKey) {
+    historicalPrices.push(openPricesPrice);
+  }
+  const cheaperPrice = currentPrice === null
+    ? null
+    : historicalPrices.filter((entry) => entry.price < currentPrice)
+      .sort((left, right) => left.price - right.price)[0] || null;
+
+  if (!cheaperPrice) {
+    warning.textContent = "";
+    warning.classList.add("hidden");
+    return;
+  }
+
+  const formattedPrice = cheaperPrice.price.toLocaleString("fr-FR", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  warning.textContent = `Moins cher ailleurs : ${formattedPrice} euros chez ${cheaperPrice.store}`;
+  warning.classList.remove("hidden");
+}
+
+async function loadOpenPricesLatestPrice(barcode) {
+  const controller = new AbortController();
+  openPricesRequestController = controller;
+  const timeout = window.setTimeout(() => controller.abort(), 7000);
+  try {
+    const response = await fetch(
+      `https://prices.openfoodfacts.org/api/v1/prices?product_code=${encodeURIComponent(barcode)}&currency=EUR&order_by=-date&size=100`,
+      { signal: controller.signal }
+    );
+    if (!response.ok) return;
+    const result = await response.json();
+    const prices = Array.isArray(result.items) ? result.items : [];
+    const latest = prices.map((entry) => {
+      const location = entry.location;
+      const store = (location && typeof location === "object"
+        ? location.osm_name || location.osm_brand || location.name
+        : "")
+        || entry.location_name
+        || "";
+      const date = Date.parse(entry.date || "");
+      const price = Number(String(entry.price ?? "").replace(",", "."));
+      return {
+        price,
+        store: typeof store === "string" ? store.trim() : "",
+        date,
+        currency: String(entry.currency || "").toUpperCase()
+      };
+    }).filter((entry) => entry.currency === "EUR"
+      && Number.isFinite(entry.price) && entry.price >= 0
+      && entry.store && Number.isFinite(entry.date))
+      .sort((left, right) => right.date - left.date)[0];
+
+    if (!latest || controller.signal.aborted || scannedPriceBarcode !== barcode
+      || !document.getElementById("scanned-product-dialog").open) return;
+
+    openPricesPrice = { price: latest.price, store: latest.store, barcode };
+    updateScannedPriceWarning();
+  } catch {
+    // Open Prices is optional; leave manual price entry unaffected.
+  } finally {
+    window.clearTimeout(timeout);
+    if (openPricesRequestController === controller) openPricesRequestController = null;
+  }
 }
 
 async function handleScannedBarcode(decodedText) {
@@ -3514,11 +3610,16 @@ document.getElementById("scanned-product-price-form").addEventListener("submit",
   if (pendingCatalogPhoto && item.photo) clearCatalogPhotoSelection("Photo jointe à l’article.");
   showToast(`Prix enregistré chez ${scannedPriceStore}.`);
 });
+document.querySelector('#scanned-product-price-form [name="price"]').addEventListener("input", updateScannedPriceWarning);
 document.getElementById("scanned-product-dialog-close").addEventListener("click", () => {
   document.getElementById("scanned-product-dialog").close();
 });
 document.getElementById("scanned-product-price-later").addEventListener("click", () => {
   document.getElementById("scanned-product-dialog").close();
+});
+document.getElementById("scanned-product-dialog").addEventListener("close", () => {
+  if (openPricesRequestController) openPricesRequestController.abort();
+  openPricesPrice = null;
 });
 
 document.getElementById("shopping-form").addEventListener("submit", async (event) => {

@@ -229,13 +229,13 @@ h1 em { color: #628364; font-weight: 500; }
 .barcode-price-content > h2 { margin: 0; font-family: var(--serif); font-size: 24px; }
 .barcode-scanned-code { display: flex; align-items: center; gap: 8px; margin: 0; color: #788278; font-size: 10px; }
 .barcode-scanned-code input { min-width: 0; flex: 1; padding: 6px 8px; border: 1px solid #e3e5de; border-radius: 5px; color: #647365; background: #fafaf7; font: 11px var(--sans); }
-.barcode-price-caption { margin: 0; color: #8d958c; font-size: 10px; }
 .barcode-price-content [data-price-comparison] { display: block; max-width: 100%; padding: 10px; overflow-x: auto; border: 1px solid #e9e8e1; border-radius: 6px; background: #fafaf7; white-space: nowrap; }
 .barcode-price-content form { display: grid; gap: 13px; }
 .barcode-price-content form .field-label { gap: 6px; color: #788278; font-size: 10px; }
 .barcode-price-content form .field-label strong { color: #315b3b; }
 .barcode-price-content form input { width: 100%; padding: 12px; border: 1px solid #e3e5de; border-radius: 6px; outline: 0; font-size: 16px; }
 .barcode-price-content form input:focus { border-color: #85a085; }
+.scanned-price-warning { margin: 0; padding: 10px 12px; border: 1px solid #f0b35d; border-radius: 6px; color: #78470d; background: #fff2d9; font-size: 12px; font-weight: 600; }
 .barcode-price-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .shopping-total { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 17px; padding: 14px 0 2px; border-top: 1px solid #e9e8e1; }
 .shopping-total > div { display: grid; gap: 4px; }
