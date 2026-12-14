@@ -37,10 +37,11 @@
       </a>
       <p class="sidebar-caption">VOTRE CUISINE, VOS HISTOIRES</p>
       <nav class="main-nav" aria-label="Navigation principale">
-        <button class="nav-link active" data-view="recipes"><span class="nav-icon">⌂</span>Mes recettes</button>
+        <button class="nav-link active" data-view="recipes" data-nav-target="recipes"><span class="nav-icon">⌂</span>Recettes</button>
         <button class="nav-link hidden" data-view="add"><span class="nav-icon">＋</span>Ajouter une recette</button>
         <button class="nav-link hidden" data-view="import"><span class="nav-icon">↧</span>Importer une recette</button>
-        <button class="nav-link" data-view="shopping"><span class="nav-icon">▤</span>Planning &amp; courses <span class="nav-count" id="shopping-count">0</span></button>
+        <button class="nav-link" data-view="shopping" data-nav-target="planning"><span class="nav-icon">◷</span>Planning</button>
+        <button class="nav-link" data-view="shopping" data-nav-target="courses"><span class="nav-icon">▤</span>Courses <span class="nav-count" id="shopping-count">0</span></button>
         <button class="nav-link" data-action="export" type="button" title="Télécharger une sauvegarde JSON"><span class="nav-icon">⇩</span>Exporter le carnet <span class="export-label">(JSON)</span></button>
       </nav>
       <button class="admin-toggle-button" id="admin-toggle" type="button" aria-expanded="false" aria-controls="owner-auth-panel">admin</button>
@@ -260,7 +261,14 @@
               <div id="product-scanner-reader"></div>
             </section>
             <ul class="shopping-list" id="shopping-list"></ul>
-            <div class="shopping-total"><div><strong id="shopping-total-label">Total estimé · Leclerc</strong><small id="shopping-total-note">Les articles sans prix sont exclus du total.</small></div><output id="shopping-total" aria-live="polite">0,00&nbsp;€</output></div>
+            <div class="shopping-total">
+              <div class="shopping-total-summary"><strong id="shopping-total-label">Total estimé · Leclerc</strong><small id="shopping-total-note">Les articles sans prix sont exclus du total.</small></div>
+              <output id="shopping-total" aria-live="polite">0,00&nbsp;€</output>
+              <div class="shopping-total-actions" aria-label="Partager la liste de courses">
+                <button id="share-shopping-whatsapp" class="button button-outline" type="button">WhatsApp</button>
+                <button id="share-shopping-messenger" class="button button-outline" type="button">Messenger</button>
+              </div>
+            </div>
             <div class="shopping-empty" id="shopping-empty"><span>🧺</span><p>Votre liste est encore vide.<br>Ajoutez un article manuellement, au scan ou depuis un catalogue.</p><button class="text-button" data-go="recipes">Voir mes recettes →</button></div>
           </div>
           <aside class="shopping-tip"><span>✦</span><h3>Une recette en tête ?</h3><p>Les ingrédients du planning ne rejoignent la liste que si vous le demandez explicitement.</p><button class="button button-outline" data-go="recipes">Voir les recettes</button><p class="share-note">Copiez ensuite la liste pour l’envoyer sur WhatsApp ou Messenger.</p></aside>

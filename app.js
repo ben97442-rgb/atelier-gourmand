@@ -821,7 +821,7 @@ function saveActiveView(view) {
   }
 }
 
-function goTo(view) {
+function goTo(view, navTarget = view) {
   if (!views.includes(view)) return;
   if (view !== "shopping") {
     document.getElementById("product-scanner-panel").classList.add("hidden");
@@ -836,10 +836,17 @@ function goTo(view) {
   }
   saveActiveView(view);
   document.querySelectorAll(".view").forEach((section) => section.classList.toggle("active", section.id === `view-${view}`));
-  document.querySelectorAll(".nav-link").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
+  const selectedNavTarget = navTarget === "shopping" ? "courses" : navTarget;
+  document.querySelectorAll(".nav-link").forEach((button) => button.classList.toggle(
+    "active",
+    button.dataset.navTarget
+      ? button.dataset.navTarget === selectedNavTarget
+      : button.dataset.view === view
+  ));
   document.getElementById("breadcrumb-current").textContent = viewLabels[view];
   if (view === "recipes") renderRecipes();
   if (view === "shopping") {
+    document.querySelector(".planning-card").open = selectedNavTarget === "planning";
     renderPlanning();
     renderShopping();
   }
@@ -1646,12 +1653,11 @@ function updatePlanningDaySelection() {
 }
 
 function copyShoppingList() {
-  const remaining = shoppingItems.filter((item) => !item.checked);
-  if (!remaining.length) {
-    showToast("Aucun article restant à copier.");
+  if (!shoppingItems.length) {
+    showToast("La liste de courses est vide.");
     return;
   }
-  const text = remaining.map((item) => `☐ ${item.text}`).join("\n");
+  const text = getShoppingListShareText();
 
   if (navigator.clipboard && window.isSecureContext) {
     navigator.clipboard.writeText(text).then(
@@ -1681,6 +1687,59 @@ function copyShoppingList() {
   }
   if (copied) showToast("Liste copiée : vous pouvez la coller dans WhatsApp ou Messenger.");
   else showToast("Copie impossible. Sélectionnez la liste et copiez-la manuellement.");
+}
+
+function getShoppingListShareText() {
+  const currency = new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR" });
+  const items = shoppingItems.map((item) => {
+    const quantity = getShoppingItemQuantity(item);
+    const price = getShoppingItemPrice(item);
+    const itemPrice = price === null ? "" : ` — ${currency.format(price)}`;
+    return `${item.checked ? "✓" : "•"} ${item.text}${quantity > 1 ? ` × ${quantity}` : ""}${itemPrice}`;
+  });
+  const total = shoppingItems
+    .map(getShoppingItemPrice)
+    .filter((price) => price !== null)
+    .reduce((sum, price) => sum + price, 0);
+
+  return [
+    `Liste de courses — ${currentStore}`,
+    "",
+    ...items,
+    "",
+    `Total estimé : ${currency.format(total)}`,
+    "Les articles sans prix sont exclus du total."
+  ].join("\n");
+}
+
+function shareShoppingListToWhatsApp() {
+  if (!shoppingItems.length) {
+    showToast("La liste de courses est vide.");
+    return;
+  }
+  const shareUrl = `https://wa.me/?text=${encodeURIComponent(getShoppingListShareText())}`;
+  window.open(shareUrl, "_blank", "noopener,noreferrer");
+}
+
+async function shareShoppingListToMessenger() {
+  if (!shoppingItems.length) {
+    showToast("La liste de courses est vide.");
+    return;
+  }
+  if (typeof navigator.share !== "function") {
+    copyShoppingList();
+    return;
+  }
+  try {
+    await navigator.share({
+      title: `Liste de courses — ${currentStore}`,
+      text: getShoppingListShareText()
+    });
+  } catch (error) {
+    if (error?.name === "AbortError") return;
+    console.error("Impossible de partager la liste de courses.", error);
+    showToast("Le partage n’a pas abouti. Vous pouvez copier la liste.");
+  }
 }
 
 function getStoreNames() {
@@ -3320,7 +3379,7 @@ function hasValidVideoUrl(data) {
   return false;
 }
 
-document.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => goTo(button.dataset.view)));
+document.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => goTo(button.dataset.view, button.dataset.navTarget)));
 document.querySelectorAll("[data-go]").forEach((button) => button.addEventListener("click", () => goTo(button.dataset.go)));
 document.querySelector('[data-action="export"]').addEventListener("click", exportNotebook);
 document.getElementById("recipe-search").addEventListener("input", renderRecipes);
@@ -3870,6 +3929,8 @@ document.getElementById("weekly-plan").addEventListener("change", (event) => {
 });
 
 document.getElementById("copy-shopping-list").addEventListener("click", copyShoppingList);
+document.getElementById("share-shopping-whatsapp").addEventListener("click", shareShoppingListToWhatsApp);
+document.getElementById("share-shopping-messenger").addEventListener("click", shareShoppingListToMessenger);
 document.getElementById("clear-shopping-list").addEventListener("click", async () => {
   const previousShoppingItems = shoppingItems;
   shoppingItems = [];
