@@ -244,6 +244,29 @@ h1 em { color: #628364; font-weight: 500; }
 .shopping-total strong { color: #34443a; font-family: var(--serif); font-size: 16px; }
 .shopping-total small { color: #929890; font-size: 9px; }
 .shopping-total output { color: var(--green-dark); font-family: var(--serif); font-size: 22px; font-weight: 600; white-space: nowrap; }
+.shopping-budget { display: grid; gap: 12px; margin-top: 15px; padding: 17px; border: 1px solid #e3e9df; border-radius: 9px; background: #f8faf6; }
+.shopping-budget-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.shopping-budget-heading h2 { margin: 0 0 4px; color: #34443a; font-family: var(--serif); font-size: 19px; }
+.shopping-budget-heading p { margin: 0; color: #68766b; font-size: 12px; }
+.shopping-budget-input { display: grid; min-width: 130px; gap: 5px; color: #59685c; font-size: 11px; font-weight: 700; }
+.shopping-budget-input input { width: 140px; max-width: 100%; padding: 9px 10px; border: 1px solid #dce3d8; border-radius: 6px; outline: 0; color: #34443a; background: white; font: inherit; font-size: 14px; }
+.shopping-budget-input input:focus { border-color: #85a085; }
+.shopping-budget-progress { height: 12px; overflow: hidden; border-radius: 999px; background: #e8ece6; }
+.shopping-budget-progress span { display: block; width: 0; height: 100%; border-radius: inherit; transition: width .2s ease; }
+.shopping-budget-progress.budget-under span { background: #4e8b58; }
+.shopping-budget-progress.budget-warning span { background: #e39b2f; }
+.shopping-budget-progress.budget-over span { background: #c94f46; }
+.shopping-budget-remaining { margin: -5px 0 0; color: #315b3b; font-size: 14px; font-weight: 700; }
+.shopping-budget-remaining.budget-over-text { color: #a63e36; }
+.checkout-form { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding-top: 11px; border-top: 1px solid #e6ebe2; }
+.checkout-form .button { min-height: 39px; }
+.shopping-expense-history { padding-top: 9px; border-top: 1px solid #e6ebe2; }
+.shopping-expense-history h3 { margin: 0 0 7px; color: #34443a; font-size: 13px; }
+.shopping-expense-history ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.shopping-expense { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #415046; font-size: 12px; }
+.shopping-expense > span { display: grid; gap: 2px; }
+.shopping-expense small, .shopping-expense-empty { color: #879087; font-size: 10px; }
+.shopping-expense-empty { margin: 0; }
 .shopping-store-controls { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px; margin-top: 16px; }
 .shopping-store-controls > .field-label { min-width: 190px; flex: 1; gap: 5px; }
 .shopping-store-controls select, .loyalty-card-form select { width: 100%; min-width: 0; padding: 9px 10px; border: 1px solid #e3e5de; border-radius: 6px; outline: 0; color: #344139; background: #fff; font-size: 11px; }
@@ -389,4 +412,11 @@ h1 em { color: #628364; font-weight: 500; }
   .shopping-total output { font-size: 22px; }
   .shopping-total-actions { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .shopping-total-actions .button { width: 100%; }
+}
+@media (max-width: 520px) {
+  .shopping-budget { padding: 14px 12px; }
+  .shopping-budget-heading { align-items: stretch; flex-direction: column; }
+  .shopping-budget-input input { width: 100%; }
+  .checkout-form { align-items: stretch; flex-direction: column; }
+  .checkout-form .button { width: 100%; }
 }

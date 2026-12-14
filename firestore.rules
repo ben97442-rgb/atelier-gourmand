@@ -67,7 +67,7 @@ service cloud.firestore {
       allow read, delete: if isUser(userId) && dataId == 'current';
       allow create, update: if isUser(userId)
         && dataId == 'current'
-        && request.resource.data.keys().hasOnly(['currentStore', 'customStores', 'priceRecords', 'shoppingItems', 'shoppingItemsUpdatedAt', 'loyaltyCards', 'loyaltyCardsUpdatedAt', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['currentStore', 'customStores', 'priceRecords', 'shoppingItems', 'shoppingItemsUpdatedAt', 'loyaltyCards', 'loyaltyCardsUpdatedAt', 'shoppingBudget', 'shoppingBudgetUpdatedAt', 'shoppingExpenses', 'updatedAt'])
         && request.resource.data.keys().hasAll(['currentStore', 'customStores', 'priceRecords', 'updatedAt'])
         && request.resource.data.currentStore is string
         && request.resource.data.currentStore.size() > 0
@@ -101,6 +101,22 @@ service cloud.firestore {
           || (
             request.resource.data.loyaltyCardsUpdatedAt is string
             && request.resource.data.loyaltyCardsUpdatedAt.size() <= 40
+          ))
+        && (!('shoppingBudget' in request.resource.data)
+          || request.resource.data.shoppingBudget == null
+          || (
+            request.resource.data.shoppingBudget is number
+            && request.resource.data.shoppingBudget > 0
+          ))
+        && (!('shoppingBudgetUpdatedAt' in request.resource.data)
+          || (
+            request.resource.data.shoppingBudgetUpdatedAt is string
+            && request.resource.data.shoppingBudgetUpdatedAt.size() <= 40
+          ))
+        && (!('shoppingExpenses' in request.resource.data)
+          || (
+            request.resource.data.shoppingExpenses is list
+            && request.resource.data.shoppingExpenses.size() <= 500
           ))
         && request.resource.data.updatedAt is string;
     }

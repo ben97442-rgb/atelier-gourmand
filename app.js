@@ -41,6 +41,9 @@ const ACTIVE_VIEW_SESSION_KEY = "atelier-gourmand-active-view";
 const SHOPPING_PRICES_KEY = "le-carnet-prix-magasins-v1";
 const LOYALTY_CARDS_KEY = "le-carnet-cartes-fidelite-v1";
 const LOYALTY_CARDS_UPDATED_KEY = "le-carnet-cartes-fidelite-updated-v1";
+const SHOPPING_BUDGET_KEY = "le-carnet-budget-courses-v1";
+const SHOPPING_BUDGET_UPDATED_KEY = "le-carnet-budget-courses-updated-v1";
+const SHOPPING_EXPENSES_KEY = "le-carnet-depenses-courses-v1";
 const HTML5_QR_CODE_URL = "https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js";
 const JS_BARCODE_URL = "https://cdn.jsdelivr.net/npm/jsbarcode@3.12.1/dist/JsBarcode.all.min.js";
 const CATALOG_PHOTO_MAX_DATA_LENGTH = 350_000;
@@ -116,6 +119,10 @@ let loyaltyCards = loadJson(LOYALTY_CARDS_KEY, []);
 let loyaltyCardsUpdatedAt = loadJson(LOYALTY_CARDS_UPDATED_KEY, "");
 if (typeof loyaltyCardsUpdatedAt !== "string") loyaltyCardsUpdatedAt = "";
 let loyaltyCardsRevision = 0;
+let shoppingBudget = loadJson(SHOPPING_BUDGET_KEY, null);
+let shoppingBudgetUpdatedAt = loadJson(SHOPPING_BUDGET_UPDATED_KEY, "");
+let shoppingExpenses = loadJson(SHOPPING_EXPENSES_KEY, []);
+if (typeof shoppingBudgetUpdatedAt !== "string") shoppingBudgetUpdatedAt = "";
 let loyaltyCardsShowAll = false;
 let selectedCategory = "Toutes";
 let selectedPhoto = "";
@@ -166,6 +173,9 @@ if (!Array.isArray(recipes)) {
 if (!Array.isArray(shoppingItems)) shoppingItems = [];
 if (!Array.isArray(loyaltyCards)) loyaltyCards = [];
 else loyaltyCards = loyaltyCards.filter(validLoyaltyCard);
+if (typeof shoppingBudget !== "number" || !Number.isFinite(shoppingBudget) || shoppingBudget <= 0) shoppingBudget = null;
+if (!Array.isArray(shoppingExpenses)) shoppingExpenses = [];
+shoppingExpenses = shoppingExpenses.filter(validShoppingExpense).filter(isCurrentMonthExpense);
 if (!weeklyPlan || typeof weeklyPlan !== "object" || Array.isArray(weeklyPlan)) weeklyPlan = {};
 if (!Array.isArray(priceRecords)) priceRecords = [];
 const knownStoreNames = new Set(DEFAULT_STORES.map((store) => store.toLocaleLowerCase("fr")));
@@ -215,6 +225,43 @@ function saveShopping() {
     throw error;
   }
   schedulePrivateShoppingSync();
+}
+
+function currentMonthKey(date = new Date()) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function validShoppingExpense(expense) {
+  return Boolean(expense && typeof expense.id === "string" && expense.id
+    && typeof expense.date === "string" && Number.isFinite(Date.parse(expense.date))
+    && typeof expense.store === "string" && expense.store.trim()
+    && typeof expense.total === "number" && Number.isFinite(expense.total) && expense.total >= 0);
+}
+
+function isCurrentMonthExpense(expense) {
+  const date = new Date(expense.date);
+  return currentMonthKey(date) === currentMonthKey();
+}
+
+function mergeShoppingExpenses(remoteExpenses, localExpenses) {
+  const expensesById = new Map();
+  [...remoteExpenses, ...localExpenses].filter(validShoppingExpense).forEach((expense) => {
+    expensesById.set(expense.id, expense);
+  });
+  return Array.from(expensesById.values())
+    .sort((first, second) => Date.parse(second.date) - Date.parse(first.date));
+}
+
+function saveBudgetAndExpensesLocal() {
+  try {
+    localStorage.setItem(SHOPPING_BUDGET_KEY, JSON.stringify(shoppingBudget));
+    localStorage.setItem(SHOPPING_BUDGET_UPDATED_KEY, JSON.stringify(shoppingBudgetUpdatedAt));
+    localStorage.setItem(SHOPPING_EXPENSES_KEY, JSON.stringify(shoppingExpenses));
+  } catch (error) {
+    console.error("Impossible d’enregistrer le budget et l’historique des courses.", error);
+    showToast("Impossible d’enregistrer le budget ou l’historique des courses.");
+    throw error;
+  }
 }
 
 function cloneRecipes(value) {
@@ -2248,6 +2295,9 @@ function privateShoppingData() {
     shoppingItemsUpdatedAt,
     loyaltyCards: loyaltyCards.map(({ id, store, number }) => ({ id, store, number })),
     loyaltyCardsUpdatedAt,
+    shoppingBudget,
+    shoppingExpenses: shoppingExpenses.filter(isCurrentMonthExpense),
+    shoppingBudgetUpdatedAt,
     updatedAt: new Date().toISOString()
   };
 }
@@ -2260,7 +2310,8 @@ async function savePrivateShoppingDataToCloud(uid) {
     || data.priceRecords.length > 500
     || data.customStores.length > 50
     || data.shoppingItems.length > 500
-    || data.loyaltyCards.length > 500) {
+    || data.loyaltyCards.length > 500
+    || data.shoppingExpenses.length > 500) {
     throw new Error("Les données privées dépassent les limites de synchronisation.");
   }
   await setDoc(doc(db, "users", uid, "shoppingData", "current"), data);
@@ -2282,7 +2333,7 @@ function setStoreSyncStatus(message, isError = false, isSuccess = false) {
 function schedulePrivateShoppingSync() {
   const uid = auth.currentUser?.uid;
   if (!uid) {
-    setStoreSyncStatus("Liste, prix, magasins et cartes enregistrés sur cet appareil.");
+    setStoreSyncStatus("Liste, budget, dépenses, prix, magasins et cartes enregistrés sur cet appareil.");
     return;
   }
   if (privateShoppingSyncReadyUid !== uid) return;
@@ -2292,10 +2343,10 @@ function schedulePrivateShoppingSync() {
     if (auth.currentUser?.uid !== lastPrivateShoppingSyncUid) return;
     try {
       await queuePrivateShoppingCloudWrite(uid);
-      setStoreSyncStatus("Liste, prix, magasins et cartes synchronisés avec Firebase.", false, true);
+      setStoreSyncStatus("Liste, budget, dépenses, prix, magasins et cartes synchronisés avec Firebase.", false, true);
     } catch (error) {
       console.error("Impossible de synchroniser les courses et cartes avec Firebase.", error);
-      setStoreSyncStatus("Courses et cartes conservées localement ; Firebase est indisponible.", true);
+      setStoreSyncStatus("Courses conservées localement ; Firebase est indisponible.", true);
       showToast("Données conservées localement, mais Firebase n’a pas pu les synchroniser.");
     }
   }, 650);
@@ -2309,12 +2360,12 @@ async function syncPrivateShoppingNow() {
   try {
     await queuePrivateShoppingCloudWrite(uid);
     if (auth.currentUser?.uid !== uid) return false;
-    setStoreSyncStatus("Liste, prix, magasins et cartes synchronisés avec Firebase.", false, true);
+    setStoreSyncStatus("Liste, budget, dépenses, prix, magasins et cartes synchronisés avec Firebase.", false, true);
     return true;
   } catch (error) {
     console.error("Impossible de synchroniser les courses et cartes avec Firebase.", error);
     if (auth.currentUser?.uid === uid) {
-      setStoreSyncStatus("Courses et cartes conservées localement ; Firebase est indisponible.", true);
+      setStoreSyncStatus("Courses conservées localement ; Firebase est indisponible.", true);
       showToast("Les modifications restent sur cet appareil ; Firebase n’a pas pu les synchroniser.");
     }
     return false;
@@ -2366,12 +2417,14 @@ async function loadPrivateShoppingData(user) {
   const generation = ++privateShoppingLoadGeneration;
   const localShoppingRevision = shoppingItemsRevision;
   const localLoyaltyCardsRevision = loyaltyCardsRevision;
+  const localBudgetTimestampAtLoad = shoppingBudgetUpdatedAt;
   try {
     const snapshot = await getDoc(doc(db, "users", user.uid, "shoppingData", "current"));
     if (generation !== privateShoppingLoadGeneration || auth.currentUser?.uid !== user.uid) return;
     if (snapshot.exists()) {
       const remote = snapshot.data();
       const hasLocalSettings = Boolean(localStorage.getItem(SHOPPING_SETTINGS_KEY));
+      const hasLocalBudget = localStorage.getItem(SHOPPING_BUDGET_KEY) !== null;
       priceRecords = mergePriceRecordLists(remote.priceRecords, priceRecords);
       const mergedStores = [];
       [...(Array.isArray(remote.customStores) ? remote.customStores : []), ...customStores].forEach((store) => {
@@ -2431,12 +2484,30 @@ async function loadPrivateShoppingData(user) {
           saveLoyaltyCardsLocal();
         }
       }
+      const remoteBudgetUpdatedAt = Date.parse(remote.shoppingBudgetUpdatedAt || "") || 0;
+      const localBudgetTimestamp = Date.parse(shoppingBudgetUpdatedAt) || 0;
+      const localBudgetChangedDuringLoad = shoppingBudgetUpdatedAt !== localBudgetTimestampAtLoad;
+      if (!localBudgetChangedDuringLoad
+        && (!hasLocalBudget || remoteBudgetUpdatedAt > localBudgetTimestamp)
+        && (typeof remote.shoppingBudget === "number" || remote.shoppingBudget === null)) {
+        shoppingBudget = typeof remote.shoppingBudget === "number" && remote.shoppingBudget > 0
+          ? remote.shoppingBudget
+          : null;
+        shoppingBudgetUpdatedAt = typeof remote.shoppingBudgetUpdatedAt === "string"
+          ? remote.shoppingBudgetUpdatedAt
+          : "";
+      }
+      if (Array.isArray(remote.shoppingExpenses)) {
+        shoppingExpenses = mergeShoppingExpenses(remote.shoppingExpenses, shoppingExpenses)
+          .filter(isCurrentMonthExpense);
+      }
     }
     if (!loyaltyCardsUpdatedAt) saveLoyaltyCardsLocal();
     saveShopping();
     privateShoppingSyncReadyUid = user.uid;
     savePriceRecordsLocal();
     saveShoppingSettingsLocal();
+    saveBudgetAndExpensesLocal();
     renderStoreControls();
     renderShopping();
     if (document.getElementById("loyalty-cards-dialog").open) {
@@ -2445,12 +2516,12 @@ async function loadPrivateShoppingData(user) {
     }
     await queuePrivateShoppingCloudWrite(user.uid);
     if (generation === privateShoppingLoadGeneration && auth.currentUser?.uid === user.uid) {
-      setStoreSyncStatus("Liste, prix, magasins et cartes synchronisés avec Firebase.", false, true);
+      setStoreSyncStatus("Liste, budget, dépenses, prix, magasins et cartes synchronisés avec Firebase.", false, true);
     }
   } catch (error) {
     console.error("Impossible de charger ou synchroniser les données privées de courses.", error);
     if (generation === privateShoppingLoadGeneration) {
-      setStoreSyncStatus("Courses et cartes conservées localement ; Firebase est indisponible.", true);
+      setStoreSyncStatus("Courses conservées localement ; Firebase est indisponible.", true);
       showToast("Les données restent sur cet appareil ; synchronisation Firebase impossible.");
     }
   }
@@ -3340,6 +3411,70 @@ function updateShoppingTotal() {
       ? "Renseignez le prix de vos articles pour estimer le panier."
       : "Ajoutez les prix pour estimer le montant avant la caisse.";
   document.getElementById("shopping-total-note").textContent = note;
+  updateShoppingBudgetView();
+}
+
+function updateShoppingBudgetView() {
+  const currency = new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR" });
+  const currentMonthExpenses = shoppingExpenses.filter(isCurrentMonthExpense);
+  const spent = currentMonthExpenses.reduce((sum, expense) => sum + expense.total, 0);
+  const monthLabel = new Intl.DateTimeFormat("fr-FR", { month: "long", year: "numeric" }).format(new Date());
+  const amountInput = document.getElementById("shopping-budget-amount");
+  if (document.activeElement !== amountInput) {
+    amountInput.value = shoppingBudget === null ? "" : String(shoppingBudget);
+  }
+  document.getElementById("shopping-budget-month").textContent =
+    `Dépenses en ${monthLabel} : ${currency.format(spent)}`;
+
+  const progress = document.getElementById("shopping-budget-progress");
+  const progressFill = document.getElementById("shopping-budget-progress-fill");
+  const remaining = document.getElementById("shopping-budget-remaining");
+  progress.classList.remove("budget-under", "budget-warning", "budget-over");
+  if (shoppingBudget === null) {
+    progress.setAttribute("aria-valuenow", "0");
+    progressFill.style.width = "0%";
+    remaining.textContent = "Fixez un budget pour voir le montant restant.";
+    remaining.classList.remove("budget-over-text");
+  } else {
+    const percentage = spent / shoppingBudget * 100;
+    const boundedPercentage = Math.min(100, percentage);
+    const statusClass = percentage > 100 ? "budget-over" : percentage >= 80 ? "budget-warning" : "budget-under";
+    progress.classList.add(statusClass);
+    progress.setAttribute("aria-valuenow", String(Math.round(boundedPercentage)));
+    progressFill.style.width = `${boundedPercentage}%`;
+    const remainingAmount = shoppingBudget - spent;
+    remaining.textContent = remainingAmount >= 0
+      ? `Restant : ${currency.format(remainingAmount)}`
+      : `Dépassement : ${currency.format(Math.abs(remainingAmount))}`;
+    remaining.classList.toggle("budget-over-text", remainingAmount < 0);
+  }
+
+  const historyList = document.getElementById("shopping-expense-history");
+  historyList.innerHTML = currentMonthExpenses.map((expense) => `
+    <li class="shopping-expense">
+      <span><strong>${escapeHtml(expense.store)}</strong><small>${new Intl.DateTimeFormat("fr-FR", {
+        dateStyle: "short",
+        timeStyle: "short"
+      }).format(new Date(expense.date))}</small></span>
+      <strong>${currency.format(expense.total)}</strong>
+    </li>`).join("");
+  document.getElementById("shopping-expense-empty").classList.toggle("hidden", currentMonthExpenses.length > 0);
+}
+
+async function clearShoppingList() {
+  const previousShoppingItems = shoppingItems;
+  shoppingItems = [];
+  try {
+    saveShopping();
+  } catch (error) {
+    shoppingItems = previousShoppingItems;
+    renderShopping();
+    return;
+  }
+  renderShopping();
+  const synced = await syncClearedShoppingListToCloud();
+  if (synced) showToast("La liste de courses a été vidée et synchronisée avec Firebase.");
+  else if (synced === null) showToast("La liste de courses a été vidée sur cet appareil.");
 }
 
 function linesFrom(text) {
@@ -3783,6 +3918,65 @@ document.getElementById("shopping-store").addEventListener("change", () => {
   schedulePrivateShoppingSync();
 });
 
+document.getElementById("shopping-budget-amount").addEventListener("change", (event) => {
+  const input = event.currentTarget;
+  const previousBudget = shoppingBudget;
+  const previousBudgetUpdatedAt = shoppingBudgetUpdatedAt;
+  const rawBudget = input.value.trim();
+  const nextBudget = rawBudget ? Number(rawBudget.replace(",", ".")) : null;
+  if (nextBudget !== null && (!Number.isFinite(nextBudget) || nextBudget <= 0)) {
+    showToast("Indiquez un budget supérieur à 0 €.");
+    input.value = previousBudget === null ? "" : String(previousBudget);
+    return;
+  }
+  shoppingBudget = nextBudget;
+  shoppingBudgetUpdatedAt = new Date().toISOString();
+  try {
+    saveBudgetAndExpensesLocal();
+  } catch (error) {
+    shoppingBudget = previousBudget;
+    shoppingBudgetUpdatedAt = previousBudgetUpdatedAt;
+    input.value = previousBudget === null ? "" : String(previousBudget);
+    return;
+  }
+  updateShoppingBudgetView();
+  schedulePrivateShoppingSync();
+});
+
+document.getElementById("checkout-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const amount = Number(new FormData(form).get("total"));
+  if (!Number.isFinite(amount) || amount <= 0) {
+    showToast("Indiquez un montant de ticket supérieur à 0 €.");
+    return;
+  }
+  const previousExpenses = shoppingExpenses;
+  shoppingExpenses = mergeShoppingExpenses([], [
+    ...shoppingExpenses.filter(isCurrentMonthExpense),
+    {
+      id: crypto.randomUUID(),
+      date: new Date().toISOString(),
+      store: currentStore,
+      total: Math.round(amount * 100) / 100
+    }
+  ]);
+  try {
+    saveBudgetAndExpensesLocal();
+  } catch (error) {
+    shoppingExpenses = previousExpenses;
+    return;
+  }
+  form.reset();
+  updateShoppingBudgetView();
+  schedulePrivateShoppingSync();
+  await syncPrivateShoppingNow();
+  showToast(`Ticket de ${new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR" }).format(amount)} enregistré.`);
+  if (shoppingItems.length && window.confirm("Ticket enregistré. Voulez-vous maintenant vider le panier de courses ?")) {
+    await clearShoppingList();
+  }
+});
+
 document.getElementById("add-store-toggle").addEventListener("click", () => {
   const form = document.getElementById("custom-store-form");
   form.classList.toggle("hidden");
@@ -3932,19 +4126,7 @@ document.getElementById("copy-shopping-list").addEventListener("click", copyShop
 document.getElementById("share-shopping-whatsapp").addEventListener("click", shareShoppingListToWhatsApp);
 document.getElementById("share-shopping-messenger").addEventListener("click", shareShoppingListToMessenger);
 document.getElementById("clear-shopping-list").addEventListener("click", async () => {
-  const previousShoppingItems = shoppingItems;
-  shoppingItems = [];
-  try {
-    saveShopping();
-  } catch (error) {
-    shoppingItems = previousShoppingItems;
-    renderShopping();
-    return;
-  }
-  renderShopping();
-  const synced = await syncClearedShoppingListToCloud();
-  if (synced) showToast("La liste de courses a été vidée et synchronisée avec Firebase.");
-  else if (synced === null) showToast("La liste de courses a été vidée sur cet appareil.");
+  await clearShoppingList();
 });
 document.getElementById("dialog-close").addEventListener("click", () => document.getElementById("recipe-dialog").close());
 document.getElementById("recipe-dialog").addEventListener("click", (event) => {
@@ -4009,7 +4191,7 @@ onAuthStateChanged(auth, (user) => {
     loadPrivateShoppingData(user);
   } else {
     privateShoppingLoadGeneration += 1;
-    setStoreSyncStatus("Liste, prix, magasins et cartes enregistrés sur cet appareil.");
+    setStoreSyncStatus("Liste, budget, dépenses, prix, magasins et cartes enregistrés sur cet appareil.");
   }
   if (wasOwner !== isOwner && activeRecipeId) {
     const activeRecipe = recipes.find((item) => item.id === activeRecipeId);

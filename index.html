@@ -269,6 +269,29 @@
                 <button id="share-shopping-messenger" class="button button-outline" type="button">Messenger</button>
               </div>
             </div>
+            <section class="shopping-budget" aria-labelledby="shopping-budget-title">
+              <div class="shopping-budget-heading">
+                <div><h2 id="shopping-budget-title">Budget courses</h2><p id="shopping-budget-month" aria-live="polite">Dépenses du mois : 0,00&nbsp;€</p></div>
+                <label class="shopping-budget-input">Budget mensuel (€)
+                  <input id="shopping-budget-amount" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="150,00" aria-label="Budget mensuel de courses en euros">
+                </label>
+              </div>
+              <div id="shopping-budget-progress" class="shopping-budget-progress budget-under" role="progressbar" aria-label="Budget mensuel dépensé" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <span id="shopping-budget-progress-fill"></span>
+              </div>
+              <p id="shopping-budget-remaining" class="shopping-budget-remaining">Fixez un budget pour voir le montant restant.</p>
+              <form id="checkout-form" class="checkout-form">
+                <label class="shopping-budget-input">Montant payé (€)
+                  <input name="total" type="number" min="0.01" step="0.01" inputmode="decimal" required placeholder="0,00" aria-label="Montant total du ticket de caisse en euros">
+                </label>
+                <button class="button button-primary" type="submit">Valider ce passage en caisse</button>
+              </form>
+              <div class="shopping-expense-history">
+                <h3>Historique du mois</h3>
+                <ul id="shopping-expense-history" aria-live="polite"></ul>
+                <p id="shopping-expense-empty" class="shopping-expense-empty">Aucune dépense enregistrée ce mois-ci.</p>
+              </div>
+            </section>
             <div class="shopping-empty" id="shopping-empty"><span>🧺</span><p>Votre liste est encore vide.<br>Ajoutez un article manuellement, au scan ou depuis un catalogue.</p><button class="text-button" data-go="recipes">Voir mes recettes →</button></div>
           </div>
           <aside class="shopping-tip"><span>✦</span><h3>Une recette en tête ?</h3><p>Les ingrédients du planning ne rejoignent la liste que si vous le demandez explicitement.</p><button class="button button-outline" data-go="recipes">Voir les recettes</button><p class="share-note">Copiez ensuite la liste pour l’envoyer sur WhatsApp ou Messenger.</p></aside>
