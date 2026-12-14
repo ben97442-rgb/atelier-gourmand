@@ -134,6 +134,8 @@ let cloudHasRecipes = false;
 let cloudRecipeSnapshotReceived = false;
 let localImportPending = false;
 let activeRecipeId = null;
+const completedRecipeSteps = new Map();
+let activeStepIndex = 0;
 let stopReviewsListener = null;
 let html5QrCode = null;
 let html5QrCodeLoadPromise = null;
@@ -834,6 +836,121 @@ function formatIngredientQuantity(value) {
   return String(rounded).replace(".", ",");
 }
 
+const RECIPE_MEASUREMENT_UNITS = {
+  g: { label: "g", type: "mass" },
+  ml: { label: "ml", type: "volume", milliliters: 1 },
+  cl: { label: "cl", type: "volume", milliliters: 10 },
+  tbsp: { label: "c. à soupe", type: "volume", milliliters: 15 },
+  tsp: { label: "c. à café", type: "volume", milliliters: 5 },
+  cup: { label: "tasse (cup)", type: "volume", milliliters: 240 },
+  c: { label: "°C", type: "temperature" },
+  f: { label: "°F", type: "temperature" }
+};
+
+function convertRecipeMeasurement(amount, fromUnit, toUnit) {
+  const from = RECIPE_MEASUREMENT_UNITS[fromUnit];
+  const to = RECIPE_MEASUREMENT_UNITS[toUnit];
+  if (!from || !to || !Number.isFinite(amount)) return null;
+  if (from.type === "temperature" || to.type === "temperature") {
+    if (from.type !== "temperature" || to.type !== "temperature") return null;
+    if (fromUnit === toUnit) return amount;
+    return fromUnit === "c" ? amount * 9 / 5 + 32 : (amount - 32) * 5 / 9;
+  }
+  if (from.type === "mass" && to.type === "mass") return amount;
+  if (from.type === "mass" && to.type === "volume") return amount;
+  if (from.type === "volume" && to.type === "mass") return amount * from.milliliters;
+  if (from.type === "volume" && to.type === "volume") return amount * from.milliliters / to.milliliters;
+  return null;
+}
+
+function setupRecipeCookingTools(recipe, instructions) {
+  const detail = document.getElementById("recipe-detail");
+  const converterForm = detail.querySelector("#measurement-converter");
+  const converterInput = converterForm.querySelector("[name='amount']");
+  const converterFrom = converterForm.querySelector("[name='fromUnit']");
+  const converterTo = converterForm.querySelector("[name='toUnit']");
+  const converterResult = converterForm.querySelector("#measurement-result");
+  const completed = completedRecipeSteps.get(recipe.id) || new Set();
+  completedRecipeSteps.set(recipe.id, completed);
+  const stepItems = [...detail.querySelectorAll("[data-recipe-step]")];
+  const stepMode = document.getElementById("step-mode");
+  const stepModeTitle = document.getElementById("step-mode-title");
+  const stepModeProgress = document.getElementById("step-mode-progress");
+  const stepModeInstruction = document.getElementById("step-mode-instruction");
+  const stepModeComplete = document.getElementById("step-mode-complete");
+  const previousStep = document.getElementById("previous-recipe-step");
+  const nextStep = document.getElementById("next-recipe-step");
+  const openStepMode = detail.querySelector("#open-step-mode");
+
+  function updateMeasurement() {
+    const rawAmount = converterInput.value.trim().replace(",", ".");
+    const amount = Number(rawAmount);
+    if (!rawAmount || !Number.isFinite(amount)) {
+      converterResult.textContent = "Saisissez une quantité valide.";
+      return;
+    }
+    const result = convertRecipeMeasurement(amount, converterFrom.value, converterTo.value);
+    if (result === null) {
+      converterResult.textContent = "Choisissez des unités de même type (volume, poids ou température).";
+      return;
+    }
+    const formatted = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 }).format(result);
+    converterResult.textContent = `${formatted} ${RECIPE_MEASUREMENT_UNITS[converterTo.value].label}`;
+  }
+
+  function updateStepMode() {
+    if (!instructions.length) return;
+    const currentStep = Math.max(0, Math.min(activeStepIndex, instructions.length - 1));
+    activeStepIndex = currentStep;
+    stepModeTitle.textContent = recipe.title;
+    stepModeProgress.textContent = `Étape ${currentStep + 1} sur ${instructions.length}`;
+    stepModeInstruction.textContent = instructions[currentStep];
+    stepModeComplete.checked = completed.has(currentStep);
+    previousStep.disabled = currentStep === 0;
+    nextStep.disabled = currentStep === instructions.length - 1;
+    nextStep.textContent = currentStep === instructions.length - 1 ? "Dernière étape" : "Suivant →";
+  }
+
+  function updateStepCompletion(index, isComplete) {
+    if (isComplete) completed.add(index);
+    else completed.delete(index);
+    const item = stepItems[index];
+    if (item) {
+      item.classList.toggle("is-complete", isComplete);
+      item.querySelector("input").checked = isComplete;
+    }
+    if (index === activeStepIndex) stepModeComplete.checked = isComplete;
+  }
+
+  converterForm.addEventListener("input", updateMeasurement);
+  converterForm.addEventListener("change", updateMeasurement);
+  stepItems.forEach((item, index) => {
+    const checkbox = item.querySelector("input");
+    checkbox.checked = completed.has(index);
+    item.classList.toggle("is-complete", checkbox.checked);
+    checkbox.addEventListener("change", () => updateStepCompletion(index, checkbox.checked));
+  });
+  if (!instructions.length) return;
+
+  stepModeComplete.onchange = () => updateStepCompletion(activeStepIndex, stepModeComplete.checked);
+  openStepMode.addEventListener("click", () => {
+    updateStepMode();
+    stepMode.showModal();
+  });
+  document.getElementById("close-step-mode").onclick = () => {
+    stepMode.close();
+  };
+  previousStep.onclick = () => {
+    activeStepIndex -= 1;
+    updateStepMode();
+  };
+  nextStep.onclick = () => {
+    activeStepIndex += 1;
+    updateStepMode();
+  };
+  updateStepMode();
+}
+
 function scaleIngredient(ingredient, baseServings, targetServings) {
   const match = String(ingredient).match(INGREDIENT_QUANTITY_PATTERN);
   if (!match || !baseServings || !targetServings) return ingredient;
@@ -1142,6 +1259,7 @@ async function deleteCloudRecipe(recipe) {
 function openRecipe(id) {
   const recipe = recipes.find((item) => item.id === id);
   if (!recipe) return;
+  if (activeRecipeId !== id) activeStepIndex = 0;
   activeRecipeId = id;
   document.getElementById("recipe-detail").classList.remove("hidden");
   document.getElementById("recipe-edit-panel").classList.add("hidden");
@@ -1173,7 +1291,22 @@ function openRecipe(id) {
       </div>
       ${video ? `<section class="recipe-video-section"><h3>Vidéo de la recette</h3><div class="video-player video-player-${video.platform}"><iframe src="${escapeHtml(video.src)}" title="Vidéo de ${escapeHtml(recipe.title)}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe></div></section>` : ""}
       <h3>Ingrédients</h3><ul id="recipe-ingredient-list">${(recipe.ingredients || []).map((item) => `<li>${escapeHtml(scaleIngredient(item, baseServings, selectedServings))}</li>`).join("")}</ul>
-      ${instructions.length ? `<h3>Préparation</h3><ol>${instructions.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol>` : ""}
+      <details class="recipe-converter">
+        <summary class="button button-outline">Convertisseur de mesures</summary>
+        <form id="measurement-converter" class="measurement-converter-form">
+          <label>Quantité<input name="amount" type="number" step="any" inputmode="decimal" placeholder="Ex. 250" aria-label="Quantité à convertir"></label>
+          <label>De<select name="fromUnit" aria-label="Unité de départ">
+            <option value="g">g</option><option value="cl">cl</option><option value="ml">ml</option><option value="tbsp">cuillère à soupe</option><option value="tsp">cuillère à café</option><option value="cup">tasse (cup)</option><option value="c">°C</option><option value="f">°F</option>
+          </select></label>
+          <span class="measurement-converter-arrow" aria-hidden="true">→</span>
+          <label>En<select name="toUnit" aria-label="Unité d’arrivée">
+            <option value="ml">ml</option><option value="g">g</option><option value="cl">cl</option><option value="tbsp">cuillère à soupe</option><option value="tsp">cuillère à café</option><option value="cup">tasse (cup)</option><option value="f">°F</option><option value="c">°C</option>
+          </select></label>
+          <output id="measurement-result" role="status" aria-live="polite">Le résultat s’affichera ici.</output>
+        </form>
+        <p class="measurement-converter-note">Équivalence poids/volume estimée pour l’eau (1 g ≈ 1 ml) ; elle varie selon l’ingrédient. 1 cup = 240 ml.</p>
+      </details>
+      ${instructions.length ? `<section class="recipe-steps-section"><div class="recipe-steps-heading"><h3>Préparation pas à pas</h3><button class="button button-outline" id="open-step-mode" type="button">Mode pas à pas plein écran</button></div><ol class="recipe-steps-list">${instructions.map((step, index) => `<li data-recipe-step="${index}"><label><input type="checkbox" aria-label="Étape ${index + 1} terminée"><span class="recipe-step-number">${index + 1}</span><span class="recipe-step-text">${escapeHtml(step)}</span></label></li>`).join("")}</ol></section>` : ""}
       <section class="recipe-variants-section">
         <h3>Variantes, astuces et explications d’épices</h3>
         ${isOwner ? `<form id="variants-form">
@@ -1202,6 +1335,7 @@ function openRecipe(id) {
         <div class="reviews-list" id="reviews-list"></div>
       </section>
     </div>`;
+  setupRecipeCookingTools(recipe, instructions);
   renderRecipeReviews(recipe);
   const detailPhoto = document.querySelector("#recipe-detail .recipe-photo-image");
   if (detailPhoto) attachRecipePhotoFallback(detailPhoto, recipe);
@@ -4194,6 +4328,18 @@ document.getElementById("dialog-close").addEventListener("click", () => document
 document.getElementById("recipe-dialog").addEventListener("click", (event) => {
   if (event.target === event.currentTarget) event.currentTarget.close();
 });
+document.getElementById("step-mode").addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.currentTarget.close();
+    return;
+  }
+  if (event.key === "ArrowLeft") document.getElementById("previous-recipe-step").click();
+  if (event.key === "ArrowRight") document.getElementById("next-recipe-step").click();
+});
+document.getElementById("step-mode").addEventListener("close", () => {
+  if (document.getElementById("recipe-dialog").open) document.getElementById("recipe-detail").querySelector("#open-step-mode")?.focus();
+});
 document.getElementById("cancel-recipe-edit").addEventListener("click", () => {
   editingRecipeId = null;
   document.getElementById("recipe-edit-panel").classList.add("hidden");
@@ -4234,6 +4380,7 @@ document.getElementById("owner-logout-button").addEventListener("click", async (
 });
 document.getElementById("sync-local-button").addEventListener("click", publishLocalRecipes);
 document.getElementById("recipe-dialog").addEventListener("close", () => {
+  if (document.getElementById("step-mode").open) document.getElementById("step-mode").close();
   if (stopReviewsListener) stopReviewsListener();
   stopReviewsListener = null;
   activeRecipeId = null;

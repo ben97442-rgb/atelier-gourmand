@@ -375,6 +375,19 @@
       </form>
     </section>
   </dialog>
+  <dialog class="step-mode" id="step-mode" aria-labelledby="step-mode-title">
+    <header class="step-mode-header">
+      <h2 id="step-mode-title"></h2>
+      <button class="button button-outline" id="close-step-mode" type="button">Fermer</button>
+    </header>
+    <p class="step-mode-progress" id="step-mode-progress" aria-live="polite"></p>
+    <label class="step-mode-complete"><input id="step-mode-complete" type="checkbox"> Étape terminée</label>
+    <p class="step-mode-instruction" id="step-mode-instruction"></p>
+    <nav class="step-mode-navigation" aria-label="Navigation entre les étapes">
+      <button class="button button-outline" id="previous-recipe-step" type="button">← Précédent</button>
+      <button class="button button-primary" id="next-recipe-step" type="button">Suivant →</button>
+    </nav>
+  </dialog>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>
