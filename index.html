@@ -102,6 +102,7 @@
           <button class="filter-chip" data-category="Entrées">Entrées</button>
           <button class="filter-chip" data-category="Desserts">Desserts</button>
           <button class="filter-chip" data-category="Petit-déjeuner">Petit-déjeuner</button>
+          <button class="filter-chip" data-category="Boissons">Boissons</button>
         </div>
         <div class="recipe-grid" id="recipe-grid"></div>
         <div class="empty-state hidden" id="recipe-empty">
@@ -116,7 +117,7 @@
           <div class="form-main">
             <label class="field-label">Nom de la recette<input name="title" required maxlength="90" placeholder="Ex. Tarte aux pommes de mamie"></label>
             <div class="form-row">
-              <label class="field-label">Catégorie<select name="category"><option>Plats</option><option>Entrées</option><option>Desserts</option><option>Petit-déjeuner</option></select></label>
+              <label class="field-label">Catégorie<select name="category"><option>Plats</option><option>Entrées</option><option>Desserts</option><option>Petit-déjeuner</option><option>Boissons</option></select></label>
               <label class="field-label">Nombre de portions<input name="servings" type="number" min="1" max="30" value="4" required></label>
             </div>
             <div class="form-row">
@@ -149,6 +150,7 @@
           <div class="import-intro"><span class="import-icon">↧</span><div><h2>Importer une recette</h2><p>Collez un lien et ajoutez les informations que vous souhaitez garder.</p></div></div>
           <form id="import-form" class="import-form">
             <label class="field-label">Nom de la recette<input name="title" required maxlength="90" placeholder="Ex. Les cookies de @moncomptepréféré"></label>
+            <label class="field-label">Catégorie<select name="category"><option>Plats</option><option>Entrées</option><option>Desserts</option><option>Petit-déjeuner</option><option>Boissons</option></select></label>
             <label class="field-label">Lien de la publication <span class="optional">facultatif</span><input name="sourceUrl" type="url" placeholder="https://…"></label>
             <label class="field-label">Lien vidéo YouTube ou TikTok <span class="optional">facultatif</span><input name="videoUrl" type="url" placeholder="https://youtu.be/… ou https://www.tiktok.com/@…/video/…"></label>
             <div class="import-photo">

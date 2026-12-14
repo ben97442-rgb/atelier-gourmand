@@ -670,9 +670,45 @@ function parseRecipeDuration(value) {
   return Number.isInteger(minutes) && minutes >= 0 && minutes <= 1440 ? minutes : null;
 }
 
+function detectRecipeCategory(title, schemaCategory = "") {
+  const normalize = (value) => String(value || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase("fr")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  const tokens = new Set(normalize(title).split(/\s+/).filter(Boolean));
+  const categories = [
+    { name: "Desserts", keywords: ["cookie", "cookies", "gateau", "gateaux", "tarte", "tartes", "mousse", "mousses", "flan", "flans", "glace", "glaces", "crepe", "crepes", "muffin", "muffins", "brownie", "brownies"] },
+    { name: "Entrées", keywords: ["salade", "salades", "veloute", "veloutes", "soupe", "soupes", "verrine", "verrines", "samoussa", "samoussas", "bouchon", "bouchons"] },
+    { name: "Boissons", keywords: ["smoothie", "smoothies", "jus", "cocktail", "cocktails", "rhum"] },
+    { name: "Petit-déjeuner", keywords: ["brioche", "brioches", "pancake", "pancakes", "porridge", "poridgze"] }
+  ];
+
+  for (const category of categories) {
+    if (category.keywords.some((keyword) => tokens.has(keyword))) return category.name;
+  }
+
+  const schemaTokens = new Set(normalize(Array.isArray(schemaCategory) ? schemaCategory.join(" ") : schemaCategory).split(/\s+/).filter(Boolean));
+  const schemaMappings = [
+    { name: "Desserts", keywords: ["dessert", "desserts"] },
+    { name: "Entrées", keywords: ["entree", "entrees", "appetizer", "appetizers", "starter", "starters"] },
+    { name: "Boissons", keywords: ["boisson", "boissons", "beverage", "beverages", "drink", "drinks"] },
+    { name: "Petit-déjeuner", keywords: ["petit", "dejeuner", "breakfast", "brunch"] },
+    { name: "Plats", keywords: ["plat", "plats", "main", "course"] }
+  ];
+  return schemaMappings.find((category) => category.keywords.some((keyword) => schemaTokens.has(keyword)))?.name || "";
+}
+
+function updateRecipeCategory(form, title, schemaCategory = "") {
+  const category = detectRecipeCategory(title, schemaCategory);
+  if (category) form.elements.namedItem("category").value = category;
+}
+
 function applySharedRecipeData(recipe, sourceUrl) {
   const form = document.getElementById("recipe-form");
   if (recipe.name) form.elements.namedItem("title").value = String(recipe.name).slice(0, 90);
+  updateRecipeCategory(form, recipe.name || form.elements.namedItem("title").value, recipe.recipeCategory);
   if (recipe.description) form.elements.namedItem("description").value = String(recipe.description).slice(0, 240);
   if (Array.isArray(recipe.recipeIngredient) && recipe.recipeIngredient.length) {
     form.elements.namedItem("ingredients").value = recipe.recipeIngredient
@@ -749,6 +785,7 @@ async function initializeShareTarget() {
   selectedPhoto = "";
   resetPhotoPreview(document.getElementById("photo-preview"));
   form.elements.namedItem("title").value = (title || text.replace(/https?:\/\/\S+/ig, "").trim()).slice(0, 90);
+  updateRecipeCategory(form, form.elements.namedItem("title").value);
   if (sharedUrl) form.elements.namedItem("sourceUrl").value = sharedUrl;
   sharedRecipeTargetPending = !isOwner;
   goTo("add");
@@ -3540,6 +3577,9 @@ document.querySelectorAll("[data-view]").forEach((button) => button.addEventList
 document.querySelectorAll("[data-go]").forEach((button) => button.addEventListener("click", () => goTo(button.dataset.go)));
 document.querySelector('[data-action="export"]').addEventListener("click", exportNotebook);
 document.getElementById("recipe-search").addEventListener("input", renderRecipes);
+document.querySelectorAll('#recipe-form [name="title"], #import-form [name="title"]').forEach((input) => {
+  input.addEventListener("input", () => updateRecipeCategory(input.form, input.value));
+});
 document.querySelectorAll(".filter-chip").forEach((button) => button.addEventListener("click", () => {
   selectedCategory = button.dataset.category;
   document.querySelectorAll(".filter-chip").forEach((chip) => chip.classList.toggle("selected", chip === button));
