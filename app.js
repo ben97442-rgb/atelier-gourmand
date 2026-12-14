@@ -3456,9 +3456,31 @@ function updateShoppingBudgetView() {
         dateStyle: "short",
         timeStyle: "short"
       }).format(new Date(expense.date))}</small></span>
-      <strong>${currency.format(expense.total)}</strong>
+      <div class="shopping-expense-actions">
+        <strong>${currency.format(expense.total)}</strong>
+        <button class="shopping-expense-delete" data-remove-expense="${escapeHtml(expense.id)}" type="button" aria-label="Supprimer le ticket de ${escapeHtml(expense.store)}" title="Supprimer ce ticket">×</button>
+      </div>
     </li>`).join("");
   document.getElementById("shopping-expense-empty").classList.toggle("hidden", currentMonthExpenses.length > 0);
+  historyList.querySelectorAll("[data-remove-expense]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const expenseId = button.dataset.removeExpense;
+      const previousExpenses = shoppingExpenses;
+      const nextExpenses = shoppingExpenses.filter((expense) => expense.id !== expenseId);
+      if (nextExpenses.length === previousExpenses.length) return;
+      shoppingExpenses = nextExpenses;
+      try {
+        saveBudgetAndExpensesLocal();
+      } catch (error) {
+        shoppingExpenses = previousExpenses;
+        updateShoppingBudgetView();
+        return;
+      }
+      updateShoppingBudgetView();
+      schedulePrivateShoppingSync();
+      await syncPrivateShoppingNow();
+    });
+  });
 }
 
 async function clearShoppingList() {
