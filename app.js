@@ -386,24 +386,22 @@ async function syncCloudRecipe(recipe) {
   }
 }
 
-async function persistNewRecipe(recipe) {
-  let cloudSyncFailed = false;
+function persistNewRecipe(recipe) {
   let localCacheFailed = false;
-  let cloudSyncError = null;
-  try {
-    await syncCloudRecipe(recipe);
-  } catch (error) {
-    cloudSyncFailed = true;
-    cloudSyncError = error;
-    console.error("La recette n’a pas pu être publiée dans Firestore.", error);
-  }
   try {
     saveRecipes();
   } catch (error) {
     localCacheFailed = true;
     console.error("La recette n’a pas pu être mise en cache sur cet appareil.", error);
   }
-  return { cloudSyncFailed, localCacheFailed, cloudSyncError };
+  const cloudSync = syncCloudRecipe(recipe).then(
+    () => ({ cloudSyncFailed: false, cloudSyncError: null }),
+    (error) => {
+      console.error("La recette n’a pas pu être publiée dans Firestore.", error);
+      return { cloudSyncFailed: true, cloudSyncError: error };
+    }
+  );
+  return { localCacheFailed, cloudSync };
 }
 
 async function publishLocalRecipes() {
@@ -1001,9 +999,32 @@ function getVideoEmbed(value) {
 function showToast(message) {
   const toast = document.getElementById("toast");
   toast.textContent = message;
+  toast.classList.remove("toast-success");
   toast.classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toast.classList.remove("show"), 2800);
+}
+
+function showSuccessToast(message) {
+  const toast = document.getElementById("toast");
+  toast.textContent = message;
+  toast.classList.add("show", "toast-success");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toast.classList.remove("show", "toast-success");
+  }, 5000);
+}
+
+function beginFormSubmission(form) {
+  const button = form.querySelector('button[type="submit"]');
+  if (!button || button.disabled) return null;
+  const originalMarkup = button.innerHTML;
+  button.disabled = true;
+  button.textContent = "Enregistrement en cours...";
+  return () => {
+    button.disabled = false;
+    button.innerHTML = originalMarkup;
+  };
 }
 
 function getSavedActiveView() {
@@ -1090,7 +1111,7 @@ function renderRecipes() {
   document.getElementById("recipe-count").textContent = recipes.length;
   const grid = document.getElementById("recipe-grid");
   grid.innerHTML = visible.map((recipe) => `
-    <article class="recipe-card ${categoryColorClass(recipe.category)}">
+    <article class="recipe-card ${categoryColorClass(recipe.category)}" id="recipe-card-${escapeHtml(recipe.id)}">
       <button class="card-open" data-recipe-id="${escapeHtml(recipe.id)}" aria-label="Ouvrir ${escapeHtml(recipe.title)}">
         <div class="recipe-cover ${getPhotoSource(recipe.photo) ? "" : `cover-${escapeHtml((recipe.category || "Plats").toLocaleLowerCase("fr"))}`}">
           ${recipeCover(recipe)}
@@ -1108,9 +1129,15 @@ function renderRecipes() {
           </div>
         </div>
       </button>
+      ${isOwner ? `<div class="recipe-card-actions"><button class="recipe-card-delete" data-delete-recipe="${escapeHtml(recipe.id)}" type="button" aria-label="Supprimer ${escapeHtml(recipe.title)}">Supprimer</button></div>` : ""}
     </article>
   `).join("");
   grid.querySelectorAll("[data-recipe-id]").forEach((button) => button.addEventListener("click", () => openRecipe(button.dataset.recipeId)));
+  grid.querySelectorAll("[data-delete-recipe]").forEach((button) => button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const recipe = recipes.find((item) => item.id === button.dataset.deleteRecipe);
+    if (recipe) removeRecipe(recipe);
+  }));
   grid.querySelectorAll(".recipe-photo-image").forEach((image) => {
     const recipeId = image.closest("[data-recipe-id]").dataset.recipeId;
     const recipe = recipes.find((item) => item.id === recipeId);
@@ -1255,6 +1282,30 @@ async function deleteCloudRecipe(recipe) {
   const reviewSnapshot = await getDocs(collection(db, "recipes", recipe.id, "reviews"));
   for (const reviewDoc of reviewSnapshot.docs) await deleteDoc(reviewDoc.ref);
   await deleteDoc(doc(db, "recipes", recipe.id));
+}
+
+async function removeRecipe(recipe) {
+  if (!window.confirm(`Supprimer « ${recipe.title} » de votre carnet ?`)) return;
+  try {
+    await deleteCloudRecipe(recipe);
+    recipes = recipes.filter((item) => item.id !== recipe.id);
+    try {
+      saveRecipes();
+    } catch (error) {
+      console.error("La recette est supprimée du carnet partagé, mais le cache local n’a pas été actualisé.", error);
+    }
+    if (activeRecipeId === recipe.id) {
+      const dialog = document.getElementById("recipe-dialog");
+      if (dialog.open) dialog.close();
+      activeRecipeId = null;
+      editingRecipeId = null;
+    }
+    renderRecipes();
+    showToast("Recette supprimée du carnet partagé.");
+  } catch (error) {
+    console.error("Impossible de supprimer la recette dans Firestore.", error);
+    showToast("La recette n’a pas pu être supprimée. Vérifiez la connexion.");
+  }
 }
 
 function openRecipe(id) {
@@ -1430,25 +1481,7 @@ function openRecipe(id) {
   if (isOwner) {
     document.getElementById("edit-recipe").addEventListener("click", () => openRecipeEditor(recipe));
   }
-  document.getElementById("delete-recipe")?.addEventListener("click", async () => {
-    if (!window.confirm(`Supprimer « ${recipe.title} » de votre carnet ?`)) return;
-    try {
-      await deleteCloudRecipe(recipe);
-      recipes = recipes.filter((item) => item.id !== recipe.id);
-      try {
-        saveRecipes();
-      } catch (error) {
-        console.error("La recette est supprimée du carnet partagé, mais le cache local n’a pas été actualisé.", error);
-      }
-      document.getElementById("recipe-dialog").close();
-      activeRecipeId = null;
-      renderRecipes();
-      showToast("Recette supprimée du carnet partagé.");
-    } catch (error) {
-      console.error("Impossible de supprimer la recette dans Firestore.", error);
-      showToast("La recette n’a pas pu être supprimée. Vérifiez la connexion.");
-    }
-  });
+  document.getElementById("delete-recipe")?.addEventListener("click", () => removeRecipe(recipe));
   watchRecipeReviews(recipe);
   const dialog = document.getElementById("recipe-dialog");
   if (!dialog.open) dialog.showModal();
@@ -1515,13 +1548,14 @@ function updateShoppingForEditedRecipe(recipe, previousIngredients, nextIngredie
 
 async function saveEditedRecipe(event) {
   event.preventDefault();
+  const form = event.currentTarget;
   const recipe = recipes.find((item) => item.id === editingRecipeId);
   if (!recipe) {
     showToast("Cette recette n’existe plus.");
     return;
   }
 
-  const formData = Object.fromEntries(new FormData(event.currentTarget).entries());
+  const formData = Object.fromEntries(new FormData(form).entries());
   const title = formData.title.trim();
   const servings = Number(formData.servings);
   const prepTime = Number(formData.prepTime);
@@ -1585,15 +1619,17 @@ async function saveEditedRecipe(event) {
     cloudSyncError = error;
     console.error("La recette a été enregistrée localement, mais sa synchronisation a échoué.", error);
   }
-  event.currentTarget.reset();
+  form.reset();
   document.getElementById("recipe-dialog").close();
   renderRecipes();
   renderPlanning();
   renderShopping();
   openRecipe(recipe.id);
-  showToast(cloudSyncError
-    ? `Modification enregistrée sur cet appareil, mais non partagée. ${publicationErrorMessage(cloudSyncError)}`
-    : "La recette modifiée est maintenant partagée.");
+  if (cloudSyncError) {
+    showToast(`Modification enregistrée sur cet appareil, mais non partagée. ${publicationErrorMessage(cloudSyncError)}`);
+  } else {
+    showSuccessToast("Recette enregistrée !");
+  }
 }
 
 async function updateRecipePhoto(recipe, photo) {
@@ -3901,35 +3937,57 @@ document.querySelector('#import-form [name="photoUrl"]').addEventListener("chang
 
 document.getElementById("recipe-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const data = Object.fromEntries(new FormData(event.currentTarget).entries());
-  if (!hasValidVideoUrl(data)) return;
-  if (data.sourceUrl && !safeUrl(data.sourceUrl)) {
-    showToast("Le lien doit commencer par http:// ou https://.");
-    return;
+  const form = event.currentTarget;
+  const restoreSubmitButton = beginFormSubmission(form);
+  if (!restoreSubmitButton) return;
+  try {
+    const data = Object.fromEntries(new FormData(form).entries());
+    if (!hasValidVideoUrl(data)) return;
+    if (data.sourceUrl && !safeUrl(data.sourceUrl)) {
+      showToast("Le lien doit commencer par http:// ou https://.");
+      return;
+    }
+    const photoUrl = data.photoUrl.trim();
+    const photo = photoUrl ? safeUrl(photoUrl) : selectedPhoto;
+    if (photoUrl && !photo) {
+      showToast("Collez une URL d’image valide en http ou https.");
+      return;
+    }
+    const recipe = makeRecipe(data, { photo, sourceUrl: safeUrl(data.sourceUrl) });
+    recipes.unshift(recipe);
+    const { localCacheFailed, cloudSync } = persistNewRecipe(recipe);
+    form.reset();
+    selectedPhoto = "";
+    resetPhotoPreview(document.getElementById("photo-preview"));
+    document.getElementById("recipe-search").value = "";
+    selectedCategory = "Toutes";
+    document.querySelectorAll(".filter-chip").forEach((chip) => {
+      chip.classList.toggle("selected", chip.dataset.category === selectedCategory);
+    });
+    goTo("recipes");
+    requestAnimationFrame(() => {
+      document.getElementById(`recipe-card-${recipe.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    if (localCacheFailed) {
+      showToast("Recette ajoutée, mais impossible de la mettre en cache sur cet appareil.");
+    } else {
+      showSuccessToast("Recette enregistrée !");
+    }
+    const { cloudSyncFailed, cloudSyncError } = await cloudSync;
+    if (cloudSyncFailed) {
+      showToast(`Recette non partagée; la copie locale est conservée si possible. ${publicationErrorMessage(cloudSyncError)}`);
+    } else if (localCacheFailed) {
+      showToast("Recette enregistrée dans le carnet partagé, mais non mise en cache sur cet appareil.");
+    }
+  } finally {
+    restoreSubmitButton();
   }
-  const photoUrl = data.photoUrl.trim();
-  const photo = photoUrl ? safeUrl(photoUrl) : selectedPhoto;
-  if (photoUrl && !photo) {
-    showToast("Collez une URL d’image valide en http ou https.");
-    return;
-  }
-  const recipe = makeRecipe(data, { photo, sourceUrl: safeUrl(data.sourceUrl) });
-  recipes.unshift(recipe);
-  const { cloudSyncFailed, localCacheFailed, cloudSyncError } = await persistNewRecipe(recipe);
-  event.currentTarget.reset();
-  selectedPhoto = "";
-  resetPhotoPreview(document.getElementById("photo-preview"));
-  goTo("recipes");
-  showToast(cloudSyncFailed
-    ? `Recette non partagée; la copie locale est conservée si possible. ${publicationErrorMessage(cloudSyncError)}`
-    : localCacheFailed
-    ? "Recette partagée, mais non mise en cache sur cet appareil."
-    : "Votre recette a rejoint le carnet partagé !");
 });
 
 document.getElementById("import-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const data = Object.fromEntries(new FormData(event.currentTarget).entries());
+  const form = event.currentTarget;
+  const data = Object.fromEntries(new FormData(form).entries());
   if (!hasValidVideoUrl(data)) return;
   if (data.sourceUrl && !safeUrl(data.sourceUrl)) {
     showToast("Le lien doit commencer par http:// ou https://.");
@@ -3943,8 +4001,9 @@ document.getElementById("import-form").addEventListener("submit", async (event) 
   }
   const recipe = makeRecipe(data, { sourceUrl: safeUrl(data.sourceUrl), photo });
   recipes.unshift(recipe);
-  const { cloudSyncFailed, localCacheFailed, cloudSyncError } = await persistNewRecipe(recipe);
-  event.currentTarget.reset();
+  const { localCacheFailed, cloudSync } = persistNewRecipe(recipe);
+  const { cloudSyncFailed, cloudSyncError } = await cloudSync;
+  form.reset();
   selectedImportPhoto = "";
   resetPhotoPreview(document.getElementById("import-photo-preview"));
   goTo("recipes");
@@ -4449,7 +4508,14 @@ document.getElementById("cancel-recipe-edit").addEventListener("click", () => {
   document.getElementById("recipe-detail").classList.remove("hidden");
   document.getElementById("recipe-dialog").setAttribute("aria-labelledby", "dialog-title");
 });
-document.getElementById("edit-recipe-form").addEventListener("submit", saveEditedRecipe);
+document.getElementById("edit-recipe-form").addEventListener("submit", (event) => {
+  const restoreSubmitButton = beginFormSubmission(event.currentTarget);
+  if (!restoreSubmitButton) {
+    event.preventDefault();
+    return;
+  }
+  saveEditedRecipe(event).finally(restoreSubmitButton);
+});
 document.getElementById("admin-toggle").addEventListener("click", () => {
   const isOpen = document.getElementById("admin-toggle").getAttribute("aria-expanded") === "true";
   setAdminPanelOpen(!isOpen);
