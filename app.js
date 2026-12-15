@@ -332,6 +332,7 @@ function cloudRecipeData(recipe) {
     ingredients: Array.isArray(recipe.ingredients) ? recipe.ingredients : [],
     instructions: Array.isArray(recipe.instructions) ? recipe.instructions : [],
     variants: recipe.variants || "",
+    winePairing: recipe.winePairing || "",
     videoUrl: recipe.videoUrl || "",
     videoUrlDisabled: Boolean(recipe.videoUrlDisabled),
     sourceUrl: recipe.sourceUrl || "",
@@ -1089,7 +1090,7 @@ function renderRecipes() {
   document.getElementById("recipe-count").textContent = recipes.length;
   const grid = document.getElementById("recipe-grid");
   grid.innerHTML = visible.map((recipe) => `
-    <article class="recipe-card">
+    <article class="recipe-card ${categoryColorClass(recipe.category)}">
       <button class="card-open" data-recipe-id="${escapeHtml(recipe.id)}" aria-label="Ouvrir ${escapeHtml(recipe.title)}">
         <div class="recipe-cover ${getPhotoSource(recipe.photo) ? "" : `cover-${escapeHtml((recipe.category || "Plats").toLocaleLowerCase("fr"))}`}">
           ${recipeCover(recipe)}
@@ -1281,7 +1282,7 @@ function openRecipe(id) {
       </div>
     </div>` : ""}
     <div class="detail-content">
-      <p class="eyebrow"><span class="eyebrow-line"></span> ${escapeHtml(recipe.category || "RECETTE").toLocaleUpperCase("fr")}</p>
+      <p class="eyebrow"><span class="eyebrow-line"></span> <span class="recipe-category-badge ${categoryColorClass(recipe.category)}">${escapeHtml(recipe.category || "RECETTE")}</span></p>
       <h2 id="dialog-title">${escapeHtml(recipe.title)}</h2>
       <p>${escapeHtml(recipe.description || "")}</p>
       <div class="detail-meta">
@@ -1289,6 +1290,7 @@ function openRecipe(id) {
         <span>♨ ${Number(recipe.cookTime || 0)} min de cuisson</span>
         <div class="servings-control"><span>♧ Portions</span><button type="button" data-servings-step="-1" aria-label="Retirer une portion">−</button><input id="recipe-servings" type="number" min="1" max="100" step="1" value="${escapeHtml(selectedServings)}" aria-label="Nombre de portions"><button type="button" data-servings-step="1" aria-label="Ajouter une portion">+</button></div>
       </div>
+      ${renderWinePairing(recipe)}
       ${video ? `<section class="recipe-video-section"><h3>Vidéo de la recette</h3><div class="video-player video-player-${video.platform}"><iframe src="${escapeHtml(video.src)}" title="Vidéo de ${escapeHtml(recipe.title)}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe></div></section>` : ""}
       <h3>Ingrédients</h3><ul id="recipe-ingredient-list">${(recipe.ingredients || []).map((item) => `<li>${escapeHtml(scaleIngredient(item, baseServings, selectedServings))}</li>`).join("")}</ul>
       <details class="recipe-converter">
@@ -1461,6 +1463,7 @@ function openRecipeEditor(recipe) {
   form.elements.namedItem("cookTime").value = Number(recipe.cookTime) || 0;
   form.elements.namedItem("ingredients").value = (recipe.ingredients || [])
     .map((ingredient) => scaleIngredient(ingredient, getBaseServings(recipe), servings)).join("\n");
+  form.elements.namedItem("winePairing").value = recipe.winePairing || "";
   form.elements.namedItem("instructions").value = stepsFrom((recipe.instructions || []).join("\n")).join("\n");
   form.elements.namedItem("videoUrl").value = recipe.videoUrl || (!recipe.videoUrlDisabled && getVideoEmbed(recipe.sourceUrl) ? recipe.sourceUrl : "");
   editingRecipeId = recipe.id;
@@ -1552,6 +1555,7 @@ async function saveEditedRecipe(event) {
   recipe.cookTime = cookTime;
   recipe.ingredients = ingredients;
   recipe.instructions = instructions;
+  recipe.winePairing = String(formData.winePairing || "").trim().slice(0, 300);
   recipe.videoUrl = formData.videoUrl.trim();
   recipe.videoUrlDisabled = !recipe.videoUrl;
   shoppingItems = shoppingUpdate.items;
@@ -3695,9 +3699,108 @@ function makeRecipe(data, extra = {}) {
     ingredients: linesFrom(data.ingredients || ""),
     instructions: stepsFrom(data.instructions || ""),
     variants: (data.variants || "").trim(),
+    winePairing: String(data.winePairing || "").trim().slice(0, 300),
     videoUrl: (data.videoUrl || "").trim(),
     ...extra
   };
+}
+
+function categoryColorClass(category) {
+  const normalized = String(category || "Plats")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase("fr")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+  return `category-${normalized || "plats"}`;
+}
+
+function getAutomaticWinePairing(recipe) {
+  const normalize = (value) => String(value || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/œ/g, "oe")
+    .toLocaleLowerCase("fr");
+  const title = normalize(recipe.title);
+  const category = normalize(recipe.category);
+  const ingredients = normalize((recipe.ingredients || []).join(" "));
+  const recipeText = `${title} ${category} ${ingredients}`;
+  const matches = (pattern) => pattern.test(recipeText);
+
+  if (matches(/\b(chocolat|cacao|chocolate|brownie|fondant|mousse au chocolat)\b/) || category === "desserts") {
+    return {
+      wine: matches(/\b(chocolat|cacao|chocolate|brownie|fondant|mousse au chocolat)\b/)
+        ? "Un Banyuls ou un Maury, vins doux naturels aux notes de fruits noirs."
+        : "Un Muscat doux ou un cidre doux, selon les fruits du dessert.",
+      alcoholFree: "Un jus de fruits rouges légèrement pétillant ou une infusion glacée aux fruits."
+    };
+  }
+  if (matches(/\b(creole|creoles|reunion|rougail|cari|carry|yassa|piment|piments|epice|epicee|epices|massale|curry|harissa|gingembre)\b/)) {
+    return {
+      wine: "Un Riesling demi-sec, frais et aromatique, qui adoucit joliment les épices.",
+      alcoholFree: "Une eau pétillante au citron vert et à la mangue, bien fraîche."
+    };
+  }
+  if (matches(/\b(boeuf|agneau|canard|magret|chevreuil|cerf|sanglier|steak|entrecote|cote de boeuf)\b/)) {
+    return {
+      wine: "Un rouge structuré, comme un Syrah ou un Cabernet-Sauvignon.",
+      alcoholFree: "Un jus de raisin rouge allongé d’eau pétillante et d’un trait de citron."
+    };
+  }
+  if (matches(/\b(poulet|volaille|dinde|pintade|chapon|poule)\b/)) {
+    return {
+      wine: "Un Pinot noir souple ou un Chardonnay peu boisé, selon la sauce.",
+      alcoholFree: "Un jus de pomme trouble bien frais, avec une pointe de citron."
+    };
+  }
+  if (matches(/\b(poisson|saumon|thon|cabillaud|morue|sole|truite|crevette|crevettes|moule|moules|huitre|huitres|homard|crabe|coquillage|fruits de mer)\b/)) {
+    return {
+      wine: "Un Sauvignon blanc vif ou un Picpoul de Pinet, parfait avec les notes iodées.",
+      alcoholFree: "Une eau pétillante citronnée ou un thé vert glacé au citron."
+    };
+  }
+  if (category === "entrees" || matches(/\b(salade|salades|entree|entrees|crudite|crudites|vinaigrette)\b/)) {
+    return {
+      wine: "Un Sauvignon blanc frais ou un rosé sec, selon la vinaigrette.",
+      alcoholFree: "Une citronnade maison peu sucrée ou une eau pétillante au concombre."
+    };
+  }
+  if (matches(/\b(fromage|chevre|comte|roquefort|brie|camembert|gorgonzola|parmesan)\b/)) {
+    return {
+      wine: matches(/\b(chevre|chevre frais)\b/)
+        ? "Un Sauvignon blanc sec, particulièrement harmonieux avec le chèvre."
+        : "Un blanc sec et vif, ou un rouge léger si le fromage est affiné.",
+      alcoholFree: "Un jus de pomme artisanal peu sucré ou une eau pétillante aux herbes."
+    };
+  }
+  if (category === "petit-dejeuner") {
+    return {
+      wine: "Un cidre brut léger pour accompagner les préparations du brunch.",
+      alcoholFree: "Un jus de pomme pétillant ou un thé noir aux agrumes."
+    };
+  }
+  if (category === "boissons") {
+    return {
+      wine: "Servez cette boisson telle quelle ; pour une version festive, un Crémant brut peut l’accompagner.",
+      alcoholFree: "La boisson de la recette, servie fraîche avec des agrumes."
+    };
+  }
+  return {
+    wine: "Un rosé sec et fruité, polyvalent avec les plats aux saveurs équilibrées.",
+    alcoholFree: "Une eau pétillante aux agrumes et au romarin."
+  };
+}
+
+function renderWinePairing(recipe) {
+  const suggestion = getAutomaticWinePairing(recipe);
+  const winePairing = String(recipe.winePairing || "").trim();
+  return `
+    <section class="wine-pairing" aria-labelledby="wine-pairing-title">
+      <div class="wine-pairing-heading"><span aria-hidden="true">🍷</span><div><h3 id="wine-pairing-title">Accord mets-vins</h3><p>Une idée pour accompagner cette recette</p></div></div>
+      <p class="wine-pairing-option"><strong>Avec alcool</strong><span>${escapeHtml(winePairing || suggestion.wine)}</span></p>
+      <p class="wine-pairing-option"><strong>Sans alcool</strong><span>${escapeHtml(suggestion.alcoholFree)}</span></p>
+      <small class="wine-pairing-warning">L’abus d’alcool est dangereux pour la santé. À consommer avec modération.</small>
+    </section>`;
 }
 
 function hasValidVideoUrl(data) {
