@@ -1091,7 +1091,7 @@ function saveActiveView(view) {
 function goTo(view, navTarget = view) {
   if (!views.includes(view)) return;
   if (view !== "shopping") {
-    document.getElementById("product-scanner-panel").classList.add("hidden");
+    document.getElementById("product-scanner-panel").classList.add("hidden"); document.getElementById("product-scanner-panel").classList.remove("scanner-fullscreen");
     if (isProductScannerRunning) stopProductScanner();
   }
   if (["add", "import"].includes(view) && !isOwner) {
@@ -3079,7 +3079,7 @@ async function startLoyaltyScanner() {
     isLoyaltyScannerRunning = true;
     if (!document.getElementById("loyalty-cards-dialog").open) {
       await stopLoyaltyScanner();
-      panel.classList.add("hidden");
+      panel.classList.add("hidden"); panel.classList.remove("scanner-fullscreen");
       return;
     }
     setLoyaltyScannerStatus("Caméra active. Placez le code-barres de la carte dans le cadre.");
@@ -3104,7 +3104,7 @@ async function openLoyaltyCards() {
   }
   if (isProductScannerRunning) {
     if (!await stopProductScanner()) return;
-    document.getElementById("product-scanner-panel").classList.add("hidden");
+    document.getElementById("product-scanner-panel").classList.add("hidden"); document.getElementById("product-scanner-panel").classList.remove("scanner-fullscreen");
   }
   renderStoreControls();
   const dialog = document.getElementById("loyalty-cards-dialog");
@@ -3657,7 +3657,7 @@ async function startProductScanner() {
   const panel = document.getElementById("product-scanner-panel");
   const button = document.getElementById("start-product-scan");
   panel.classList.remove("hidden");
-  panel.scrollIntoView({ behavior: "smooth", block: "start" });
+  panel.classList.add("scanner-fullscreen");
   button.disabled = true;
   if (!window.isSecureContext) {
     setProductScannerStatus("La caméra nécessite une page HTTPS ou localhost.");
@@ -3701,11 +3701,11 @@ async function startProductScanner() {
     if (!document.getElementById("view-shopping").classList.contains("active")
       || document.getElementById("loyalty-cards-dialog").open) {
       await stopProductScanner();
-      panel.classList.add("hidden");
+      panel.classList.add("hidden"); panel.classList.remove("scanner-fullscreen");
       return;
     }
     setProductScannerStatus("Caméra active. Placez le code-barres ou le QR code dans le cadre.");
-    panel.scrollIntoView({ behavior: "smooth", block: "start" });
+
   } catch (error) {
     console.error("Impossible de démarrer le scanner caméra.", error);
     if (html5QrCode) await stopProductScanner();
@@ -4569,7 +4569,7 @@ document.getElementById("loyalty-card-form").addEventListener("submit", (event) 
 document.getElementById("start-product-scan").addEventListener("click", startProductScanner);
 document.getElementById("stop-product-scan").addEventListener("click", async () => {
   const stopped = await stopProductScanner();
-  if (stopped) document.getElementById("product-scanner-panel").classList.add("hidden");
+  if (stopped) document.getElementById("product-scanner-panel").classList.add("hidden"); document.getElementById("product-scanner-panel").classList.remove("scanner-fullscreen");
 });
 
 document.getElementById("planning-day-tabs").addEventListener("click", (event) => {

@@ -545,3 +545,10 @@ h1 em { color: #628364; font-weight: 500; }
 
 .shopping-aisle { margin: 18px 0 6px; padding: 8px 12px; border-radius: 10px; color: #1e4633; background: #e5ece2; font-size: 15px; font-weight: 800; list-style: none; }
 .planning-generation { display: flex; flex-wrap: wrap; gap: 10px; }
+
+#product-scanner-panel.scanner-fullscreen { position: fixed; inset: 0; z-index: 9999; margin: 0; padding: 14px; border-radius: 0; background: #10231a; display: flex; flex-direction: column; }
+#product-scanner-panel.scanner-fullscreen .scanner-panel-head { color: #fff; }
+#product-scanner-panel.scanner-fullscreen #product-scanner-status { color: #fff; font-size: 15px; }
+#product-scanner-panel.scanner-fullscreen #stop-product-scan { color: #fff; background: #c2410c; border-radius: 10px; padding: 12px 16px; font-size: 15px; font-weight: 700; }
+#product-scanner-panel.scanner-fullscreen #product-scanner-reader { flex: 1; min-height: 0; }
+#product-scanner-panel.scanner-fullscreen #product-scanner-reader video { width: 100% !important; height: 100% !important; object-fit: cover; border-radius: 14px; }
