@@ -438,6 +438,46 @@ async function publishLocalRecipes() {
   }
 }
 
+
+const PENDING_RECIPE_IMPORT = {
+  id: "cuisses-poulet-tomates-cerises-balsamique",
+  title: "Cuisses de poulet aux tomates cerises, thym et balsamique",
+  category: "Plats",
+  servings: 4,
+  prepTime: 10,
+  cookTime: 30,
+  description: "Cuisses de poulet rôties au four avec des tomates cerises confites, du thym et un jus au vinaigre balsamique.",
+  ingredients: ["4 cuisses de poulet", "20 tomates cerises", "1 échalote", "4 branches de thym", "3 c. à soupe d'huile d'olive", "3 c. à soupe de vinaigre balsamique", "Sel et poivre du moulin"],
+  instructions: [
+    "Déposez les cuisses de poulet dans un plat légèrement huilé. Ajoutez les tomates cerises lavées et coupées en deux, l'échalote pelée et finement hachée et les branches de thym. Salez et poivrez.",
+    "Arrosez avec l'huile d'olive et le vinaigre balsamique, en nappant bien le poulet et les tomates.",
+    "Préchauffez le four à 250 °C en chaleur tournante.",
+    "Enfournez environ 30 minutes, jusqu'à ce que le poulet soit doré et bien cuit à cœur et les tomates cerises confites. Surveillez la fin de cuisson : couvrez d'aluminium les 10 dernières minutes si les tomates brunissent trop.",
+    "Servez en arrosant chaque assiette avec le jus de cuisson du plat (tomates et balsamique réduits). Accompagnement : riz parfumé, purée maison ou pâtes."
+  ],
+  variants: "",
+  winePairing: "",
+  videoUrl: "",
+  sourceUrl: "https://www.facebook.com/reel/989948310568518/",
+  photo: "https://ben97442-rgb.github.io/atelier-gourmand/cuisses-poulet-tomates-cerises.jpg",
+  emoji: "🍗"
+};
+let pendingRecipeImportStarted = false;
+async function publishPendingRecipeImport() {
+  if (!isOwner || !cloudRecipeSnapshotReceived || pendingRecipeImportStarted) return;
+  if (recipes.some((recipe) => recipe.id === PENDING_RECIPE_IMPORT.id)) return;
+  if (localStorage.getItem(`pending-import-done-${PENDING_RECIPE_IMPORT.id}`)) return;
+  pendingRecipeImportStarted = true;
+  try {
+    await syncCloudRecipe({ ...PENDING_RECIPE_IMPORT, createdAt: new Date().toISOString() });
+    localStorage.setItem(`pending-import-done-${PENDING_RECIPE_IMPORT.id}`, "1");
+    showToast("Recette ajoutée à votre carnet : Cuisses de poulet aux tomates cerises, thym et balsamique.");
+  } catch (error) {
+    pendingRecipeImportStarted = false;
+    console.error("Import automatique de la recette impossible.", error);
+  }
+}
+
 function startRecipeSync() {
   onSnapshot(collection(db, "recipes"), (snapshot) => {
     const isFirstSnapshot = !cloudRecipeSnapshotReceived;
@@ -466,6 +506,7 @@ function startRecipeSync() {
     }
     cloudRecipeSnapshotReceived = true;
     setSyncStatus(cloudHasRecipes ? "Synchronisé en direct" : "Carnet partagé prêt");
+    publishPendingRecipeImport();
     updateOwnerControls();
     renderRecipes();
     renderPlanning();
@@ -4600,6 +4641,7 @@ onAuthStateChanged(auth, (user) => {
   const wasOwner = isOwner;
   isOwner = isOwnerEmail(user?.email);
   updateOwnerControls();
+  publishPendingRecipeImport();
   if (isOwner && sharedRecipeTargetPending) {
     sharedRecipeTargetPending = false;
     goTo("add");
