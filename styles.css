@@ -520,3 +520,25 @@ h1 em { color: #628364; font-weight: 500; }
 .recipes-top-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 440px); gap: 20px; align-items: stretch; }
 .recipes-top-row .frigo-card { margin: 0; }
 @media (max-width: 900px) { .recipes-top-row { grid-template-columns: 1fr; } .recipes-top-row .frigo-card { order: -1; } }
+
+/* --- Améliorations visuelles du 18/12/2026 --- */
+.welcome-row h1 { font-size: clamp(42px, 5vw, 58px); }
+.welcome-row h1 em { color: #d97706; }
+.section-heading h2 { font-size: 32px; color: #1e4633; }
+.recipe-total { min-width: 28px; height: 28px; font-size: 13px; color: #fff; background: #d97706; }
+.frigo-card { border: 2px solid #38bdf8; background: linear-gradient(135deg, #f0f9ff, #ecfdf5); box-shadow: 0 10px 24px #0284c71f; }
+.frigo-card h3 { font-size: 30px; color: #075985; }
+.meat-filter-label { font-size: 16px; color: #9a3412; }
+.meat-chip { padding: 12px 18px; font-size: 15px; font-weight: 600; }
+.filter-chip { padding: 9px 16px; font-size: 12px; font-weight: 600; }
+.recipe-card h3 { font-size: 19px; color: #1e4633; }
+.recipe-card { border-radius: 14px; box-shadow: 0 4px 14px #32432b14; }
+.cover-tag { font-size: 11px; font-weight: 700; }
+.search-box { height: 44px; border: 2px solid #a7c4a0; border-radius: 12px; }
+.search-box input { font-size: 14px; }
+.frigo-field input { font-size: 16px; }
+@media (max-width: 740px) {
+  .section-heading h2 { font-size: 28px; }
+  .frigo-card h3 { font-size: 26px; }
+  .recipe-card h3 { font-size: 16px; }
+}
