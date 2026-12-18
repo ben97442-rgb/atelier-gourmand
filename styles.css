@@ -506,3 +506,8 @@ h1 em { color: #628364; font-weight: 500; }
 .frigo-result span { color: #778177; font-size: 11px; }
 .frigo-web { justify-self: start; margin-top: 4px; text-decoration: none; }
 @media (max-width: 740px) { .frigo-card { padding: 17px 15px; } .frigo-form .button { width: 100%; } }
+
+.meat-filter { margin: 4px 0 18px; }
+.meat-filter-label { display: block; margin-bottom: 8px; color: #49564c; font-size: 12px; font-weight: 700; }
+.meat-chip { padding: 9px 15px; border: 1px solid #e6e7df; border-radius: 99px; color: #747d74; background: #fff; font-size: 13px; cursor: pointer; transition: all .15s; }
+.meat-chip:hover, .meat-chip.selected { border-color: #b45309; color: #fff; background: #b45309; }

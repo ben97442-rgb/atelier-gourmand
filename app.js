@@ -125,6 +125,7 @@ let shoppingExpenses = loadJson(SHOPPING_EXPENSES_KEY, []);
 if (typeof shoppingBudgetUpdatedAt !== "string") shoppingBudgetUpdatedAt = "";
 let loyaltyCardsShowAll = false;
 let selectedCategory = "Toutes";
+let selectedMeat = "";
 let selectedPhoto = "";
 let selectedImportPhoto = "";
 let editingRecipeId = null;
@@ -1181,7 +1182,10 @@ function renderRecipes() {
     const matchesCategory = selectedCategory === "Toutes" || recipe.category === selectedCategory;
     const matchesQuery = !query || [recipe.title, recipe.description, ...(recipe.ingredients || [])]
       .join(" ").toLocaleLowerCase("fr").includes(query);
-    return matchesCategory && matchesQuery;
+    const meatKeywords = { poulet: ["poulet", "volaille"], canard: ["canard", "magret"], porc: ["porc", "echine", "jambon", "lardon", "saucisse"], boeuf: ["boeuf", "steak", "entrecote"], veau: ["veau"], agneau: ["agneau", "mouton"], poisson: ["poisson", "saumon", "thon", "cabillaud", "crevette", "merlu"] };
+    const recipeText = normalizeIngredientText([recipe.title, recipe.description, ...(recipe.ingredients || [])].join(" "));
+    const matchesMeat = !selectedMeat || (meatKeywords[selectedMeat] || [selectedMeat]).some((word) => recipeText.includes(word));
+    return matchesCategory && matchesQuery && matchesMeat;
   });
   document.getElementById("recipe-count").textContent = recipes.length;
   const grid = document.getElementById("recipe-grid");
@@ -3932,6 +3936,11 @@ document.querySelectorAll('#recipe-form [name="title"], #import-form [name="titl
 document.querySelectorAll(".filter-chip").forEach((button) => button.addEventListener("click", () => {
   selectedCategory = button.dataset.category;
   document.querySelectorAll(".filter-chip").forEach((chip) => chip.classList.toggle("selected", chip === button));
+  renderRecipes();
+}));
+document.querySelectorAll(".meat-chip").forEach((button) => button.addEventListener("click", () => {
+  selectedMeat = selectedMeat === button.dataset.meat ? "" : button.dataset.meat;
+  document.querySelectorAll(".meat-chip").forEach((chip) => chip.classList.toggle("selected", chip.dataset.meat === selectedMeat));
   renderRecipes();
 }));
 
