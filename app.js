@@ -3097,10 +3097,40 @@ async function openLoyaltyCards() {
   renderLoyaltyCardsAndLoadBarcode();
 }
 
+
+const SHOPPING_AISLES = [
+  { name: "🥦 Fruits et légumes", words: ["tomate", "oignon", "ail", "carotte", "pomme de terre", "courgette", "poivron", "salade", "citron", "gingembre", "thym", "persil", "banane", "pomme", "poire", "orange", "mangue", "ananas", "avocat", "concombre", "champignon", "echalote", "piment", "haricot vert", "brocoli", "chou", "aubergine", "celeri", "poireau", "herbe"] },
+  { name: "🥩 Viandes et poissons", words: ["poulet", "canard", "magret", "porc", "boeuf", "veau", "agneau", "poisson", "saumon", "thon", "crevette", "jambon", "saucisse", "lardon", "steak", "echine", "cuisse", "filet"] },
+  { name: "🧀 Produits laitiers et œufs", words: ["lait", "creme", "beurre", "fromage", "yaourt", "oeuf", "mozzarella", "parmesan", "gruyere", "emmental"] },
+  { name: "🧊 Surgelés", words: ["surgele", "glace", "congele"] },
+  { name: "🍞 Boulangerie", words: ["pain", "baguette", "brioche", "croissant", "tortilla"] },
+  { name: "🥫 Épicerie", words: ["riz", "pate", "spaghetti", "farine", "sucre", "huile", "vinaigre", "sel", "poivre", "sauce", "conserve", "lentille", "haricot", "pois", "cafe", "the", "chocolat", "miel", "confiture", "epice", "curcuma", "curry", "bouillon", "moutarde", "mayonnaise", "ketchup", "balsamique"] },
+  { name: "🥤 Boissons", words: ["eau", "jus", "soda", "vin", "biere", "sirop", "ricore"] },
+  { name: "🧴 Maison et hygiène", words: ["papier", "savon", "shampoing", "dentifrice", "lessive", "essuie"] }
+];
+function shoppingAisle(item) {
+  const text = normalizeIngredientText(item.text || "");
+  const aisle = SHOPPING_AISLES.find((entry) => entry.words.some((word) => text.includes(word)));
+  return aisle ? aisle.name : "🛒 Autres articles";
+}
+function recipeMeat(recipe) {
+  const text = normalizeIngredientText([recipe.title, ...(recipe.ingredients || [])].join(" "));
+  const meats = { poulet: ["poulet", "volaille"], canard: ["canard", "magret"], porc: ["porc", "echine", "jambon", "saucisse"], boeuf: ["boeuf", "steak"], veau: ["veau"], agneau: ["agneau"], poisson: ["poisson", "saumon", "thon", "crevette"] };
+  return Object.keys(meats).find((meat) => meats[meat].some((word) => text.includes(word))) || "";
+}
 function renderShopping() {
   renderStoreControls();
   const list = document.getElementById("shopping-list");
-  list.innerHTML = shoppingItems.map((item) => {
+  const aisleOrder = [...SHOPPING_AISLES.map((entry) => entry.name), "🛒 Autres articles"];
+  const sortedItems = [...shoppingItems].sort((a, b) =>
+    aisleOrder.indexOf(shoppingAisle(a)) - aisleOrder.indexOf(shoppingAisle(b))
+    || Number(a.checked) - Number(b.checked)
+    || String(a.text).localeCompare(String(b.text), "fr"));
+  let currentAisle = "";
+  list.innerHTML = sortedItems.map((item) => {
+      const aisle = shoppingAisle(item);
+      const aisleHeader = aisle !== currentAisle ? `<li class="shopping-aisle">${aisle}</li>` : "";
+      currentAisle = aisle;
       const currentPrice = getStorePrice(item);
       const photo = getShoppingPhoto(item);
       const packageQuantity = Number(item.packageQuantity);
@@ -3108,7 +3138,7 @@ function renderShopping() {
       const packageUnit = PACKAGE_UNITS.includes(item.packageUnit) ? item.packageUnit : "";
       const packaging = PACKAGE_TYPES.includes(item.packaging) ? item.packaging : "";
       const detailsId = `shopping-item-details-${item.id}`;
-      return `
+      return aisleHeader + `
         <li class="shopping-item${item.checked ? " checked" : ""}">
           <input type="checkbox" data-toggle-item="${escapeHtml(item.id)}" ${item.checked ? "checked" : ""} aria-label="Cocher ${escapeHtml(item.text)}">
           <div class="shopping-item-info">
@@ -4570,6 +4600,43 @@ document.getElementById("weekly-plan").addEventListener("change", (event) => {
   }
 });
 
+document.getElementById("random-planning").addEventListener("click", () => {
+  const pool = recipes.filter((recipe) => recipe.category === "Plats");
+  const source = pool.length ? pool : recipes;
+  if (!source.length) { showToast("Ajoutez d’abord des recettes à votre carnet."); return; }
+  const shuffled = [...source].sort(() => Math.random() - 0.5);
+  let index = 0; let previousMeat = "";
+  const nextPlan = {};
+  WEEK_DAYS.forEach((day) => {
+    MEALS.forEach((meal) => {
+      let recipe = shuffled[index % shuffled.length];
+      let tries = 0;
+      while (recipeMeat(recipe) && recipeMeat(recipe) === previousMeat && tries < shuffled.length) {
+        index += 1; tries += 1;
+        recipe = shuffled[index % shuffled.length];
+      }
+      previousMeat = recipeMeat(recipe);
+      index += 1;
+      nextPlan[`${day}-${meal.id}`] = { recipeId: recipe.id, servings: getBaseServings(recipe) };
+    });
+  });
+  weeklyPlan = nextPlan;
+  try {
+    saveWeeklyPlan();
+    renderPlanning();
+    showToast("Semaine remplie au hasard : changez ce qui ne vous plaît pas, puis générez la liste de courses.");
+  } catch (error) {
+    console.error("Impossible d’enregistrer le planning au hasard.", error);
+  }
+});
+document.getElementById("clear-checked-shopping").addEventListener("click", () => {
+  const checked = shoppingItems.filter((item) => item.checked).length;
+  if (!checked) { showToast("Aucun article coché à retirer."); return; }
+  shoppingItems = shoppingItems.filter((item) => !item.checked);
+  saveShopping();
+  renderShopping();
+  showToast(`${checked} article${checked > 1 ? "s" : ""} coché${checked > 1 ? "s" : ""} retiré${checked > 1 ? "s" : ""} de la liste.`);
+});
 document.getElementById("copy-shopping-list").addEventListener("click", copyShoppingList);
 document.getElementById("share-shopping-whatsapp").addEventListener("click", shareShoppingListToWhatsApp);
 document.getElementById("share-shopping-messenger").addEventListener("click", shareShoppingListToMessenger);

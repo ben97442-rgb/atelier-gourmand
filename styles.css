@@ -542,3 +542,6 @@ h1 em { color: #628364; font-weight: 500; }
   .frigo-card h3 { font-size: 26px; }
   .recipe-card h3 { font-size: 16px; }
 }
+
+.shopping-aisle { margin: 18px 0 6px; padding: 8px 12px; border-radius: 10px; color: #1e4633; background: #e5ece2; font-size: 15px; font-weight: 800; list-style: none; }
+.planning-generation { display: flex; flex-wrap: wrap; gap: 10px; }

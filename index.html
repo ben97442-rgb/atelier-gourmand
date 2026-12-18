@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=31">
+  <link rel="stylesheet" href="styles.css?v=32">
   <script>
     if ("serviceWorker" in navigator && window.isSecureContext) {
       navigator.serviceWorker.register("./sw.js").catch((error) => {
@@ -26,7 +26,7 @@
       });
     }
   </script>
-  <script type="module" src="app.js?v=31"></script>
+  <script type="module" src="app.js?v=32"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -210,13 +210,14 @@
           <div class="planning-day-tabs" id="planning-day-tabs" role="group" aria-label="Choisir le jour du planning"></div>
           <div class="weekly-plan" id="weekly-plan"></div>
           <div class="planning-generation">
+            <button id="random-planning" class="button button-outline" type="button">🎲 Remplir la semaine au hasard</button>
             <button id="generate-planning-shopping" class="button button-primary" type="button">Générer la liste de courses</button>
           </div>
           <p class="planning-note">Les ingrédients du planning sont ajoutés à la liste uniquement lorsque vous le demandez.</p>
         </details>
         <div class="shopping-layout">
           <div class="shopping-card">
-            <div class="shopping-card-head"><div><h2>À acheter</h2><p id="shopping-progress">Votre liste est prête à être remplie.</p></div><div class="shopping-card-actions"><button id="copy-shopping-list" class="button button-outline" type="button">Copier la liste</button><button id="clear-shopping-list" class="text-button" type="button">Vider la liste</button></div></div>
+            <div class="shopping-card-head"><div><h2>À acheter</h2><p id="shopping-progress">Votre liste est prête à être remplie.</p></div><div class="shopping-card-actions"><button id="copy-shopping-list" class="button button-outline" type="button">Copier la liste</button><button id="clear-checked-shopping" class="button button-outline" type="button">Retirer les cochés</button><button id="clear-shopping-list" class="text-button" type="button">Vider la liste</button></div></div>
             <div class="shopping-store-controls">
               <label class="field-label">Magasin actuel
                 <select id="shopping-store" aria-label="Magasin actuel"></select>
