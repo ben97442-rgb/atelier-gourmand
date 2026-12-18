@@ -59,7 +59,7 @@ const WEEK_DAY_ABBREVIATIONS = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"]
 const MEALS = [{ id: "midi", label: "Midi" }, { id: "soir", label: "Soir" }];
 const DEFAULT_STORES = ["Leclerc", "Carrefour", "Run Market", "Super U", "Leader Price", "Inter Marché", "Score", "Autre"];
 const PACKAGE_UNITS = ["g", "kg", "ml", "L"];
-const PACKAGE_TYPES = ["Vrac", "Sachet", "Sous vide", "Barquette", "Lot"];
+const PACKAGE_TYPES = ["Vrac", "Sachet", "Sous vide", "Barquette", "Lot", "Bouteille", "Boîte", "Pot", "Brique", "Carton", "Filet", "Tube"];
 const INGREDIENT_QUANTITY_PATTERN = /^(\s*)(\d+\s+(?:\d+\/\d+|[¼½¾⅓⅔⅛⅜⅝⅞])|\d+[¼½¾⅓⅔⅛⅜⅝⅞]|\d+\/\d+|\d+(?:[.,]\d+)?|[¼½¾⅛⅜⅝⅞⅓⅔])(?=\s|[a-zA-ZÀ-ÿµμ%°]|$)/u;
 
 const starterRecipes = [
@@ -2194,7 +2194,14 @@ function normalizePackageUnit(unit, quantity) {
 function parsePackageQuantity(value) {
   const quantityPattern = "((?:\\d+\\s+(?:\\d+\\/\\d+|[¼½¾⅓⅔⅛⅜⅝⅞])|\\d+[¼½¾⅓⅔⅛⅜⅝⅞]|\\d+\\/\\d+|\\d+(?:[.,]\\d+)?|[¼½¾⅛⅜⅝⅞⅓⅔]))";
   const unitPattern = "(kilogrammes?|kilograms?|kg|grammes?|grams?|g|millilitres?|milliliters?|ml|centilitres?|centiliters?|cl|litres?|liters?|l)";
-  const match = String(value || "").trim().match(new RegExp(`^${quantityPattern}\\s*${unitPattern}\\b`, "i"));
+  const text = String(value || "").trim();
+  const multi = text.match(new RegExp(`(\\d+)\\s*[x×]\\s*${quantityPattern}\\s*${unitPattern}\\b`, "i"));
+  if (multi) {
+    const count = Number(multi[1]);
+    const each = parseIngredientQuantity(multi[2].replace(/\s+/g, " "));
+    if (count > 0 && Number.isFinite(each) && each > 0) return normalizePackageUnit(multi[3], count * each);
+  }
+  const match = text.match(new RegExp(`${quantityPattern}\\s*${unitPattern}\\b`, "i"));
   if (!match) return null;
   const quantity = parseIngredientQuantity(match[1].replace(/\s+/g, " "));
   if (!Number.isFinite(quantity) || quantity <= 0) return null;
@@ -2221,11 +2228,14 @@ function openFoodFactsPackage(product) {
     if (normalized) return normalized;
   }
   return parsePackageQuantity(product.quantity)
-    || parsePackageQuantity(product.product_quantity);
+    || parsePackageQuantity(product.product_quantity)
+    || parsePackageQuantity(product.product_name_fr)
+    || parsePackageQuantity(product.product_name)
+    || parsePackageQuantity(product.generic_name_fr);
 }
 
 function openFoodFactsPackaging(product) {
-  const packaging = [product.packaging, ...(Array.isArray(product.packaging_tags) ? product.packaging_tags : [])]
+  const packaging = [product.packaging, ...(Array.isArray(product.packaging_tags) ? product.packaging_tags : []), ...(Array.isArray(product.packagings) ? product.packagings.map((entry) => entry && (entry.shape || entry.material || "")) : [])]
     .filter((value) => typeof value === "string")
     .join(" ")
     .toLocaleLowerCase("fr");
@@ -2234,6 +2244,13 @@ function openFoodFactsPackaging(product) {
   if (/\b(?:sachets?|bags?|pouches?)\b/.test(packaging)) return "Sachet";
   if (/\b(?:barquettes?|trays?)\b/.test(packaging)) return "Barquette";
   if (/\b(?:lots?|packs?|multi[\s-]?packs?|bundles?)\b/.test(packaging)) return "Lot";
+  if (/(?:bouteilles?|bottles?)/.test(packaging)) return "Bouteille";
+  if (/(?:boites?|boîtes?|cans?|tins?)/.test(packaging)) return "Boîte";
+  if (/(?:pots?|jars?|tubs?)/.test(packaging)) return "Pot";
+  if (/(?:briques?|tetra|brick)/.test(packaging)) return "Brique";
+  if (/(?:cartons?|cardboard|boxes?)/.test(packaging)) return "Carton";
+  if (/(?:filets?|nets?)/.test(packaging)) return "Filet";
+  if (/(?:tubes?)/.test(packaging)) return "Tube";
   return "";
 }
 
@@ -3283,7 +3300,7 @@ function applyOpenFoodFactsPackage(item, product) {
 }
 
 async function fetchOpenFoodFactsProduct(barcode) {
-  const fields = "product_name,product_name_fr,generic_name_fr,brands,categories_tags,quantity,product_quantity,product_quantity_unit,packaging,packaging_tags";
+  const fields = "product_name,product_name_fr,generic_name_fr,brands,categories_tags,quantity,product_quantity,product_quantity_unit,packaging,packaging_tags,packagings";
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 8000);
   try {
