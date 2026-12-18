@@ -3657,6 +3657,7 @@ async function startProductScanner() {
   const panel = document.getElementById("product-scanner-panel");
   const button = document.getElementById("start-product-scan");
   panel.classList.remove("hidden");
+  panel.scrollIntoView({ behavior: "smooth", block: "start" });
   button.disabled = true;
   if (!window.isSecureContext) {
     setProductScannerStatus("La caméra nécessite une page HTTPS ou localhost.");
@@ -3704,6 +3705,7 @@ async function startProductScanner() {
       return;
     }
     setProductScannerStatus("Caméra active. Placez le code-barres ou le QR code dans le cadre.");
+    panel.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (error) {
     console.error("Impossible de démarrer le scanner caméra.", error);
     if (html5QrCode) await stopProductScanner();
