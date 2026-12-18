@@ -1126,38 +1126,14 @@ function normalizeIngredientText(value) {
   return String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/œ/g, "oe").toLocaleLowerCase("fr");
 }
 function searchFridgeRecipes(rawIngredients) {
-  const wanted = rawIngredients.split(/[,;]+/).map((item) => normalizeIngredientText(item).trim()).filter((item) => item.length >= 2);
-  const results = document.getElementById("frigo-results");
+  const wanted = rawIngredients.split(/[,;]+/).map((item) => item.trim()).filter((item) => item.length >= 2);
   if (!wanted.length) {
-    results.classList.remove("hidden");
-    results.innerHTML = "<p>Écrivez au moins un ingrédient, par exemple : poulet, courgette, crème.</p>";
+    showToast("Écrivez au moins un ingrédient, par exemple : poulet, courgette, crème.");
     return;
   }
-  const singular = (word) => word.length > 3 ? word.replace(/(aux|eaux)$/, "al").replace(/[sx]$/, "") : word;
-  const tokensOf = (text) => normalizeIngredientText(text).split(/[^a-z0-9]+/).filter((word) => word.length >= 3 && !["de", "du", "des", "la", "le", "les", "un", "une", "avec", "pour"].includes(word)).map(singular);
-  const matches = recipes.map((recipe) => {
-    const haystackTokens = new Set(tokensOf([recipe.title, ...(recipe.ingredients || [])].join(" ")));
-    const titleTokens = new Set(tokensOf(recipe.title));
-    const found = wanted.filter((item) => {
-      const words = tokensOf(item);
-      return words.length && words.every((word) => haystackTokens.has(word));
-    });
-    const titleHits = wanted.filter((item) => tokensOf(item).some((word) => titleTokens.has(word))).length;
-    return { recipe, found, titleHits, missing: wanted.filter((item) => !found.includes(item)) };
-  }).filter((item) => item.found.length).sort((a, b) => b.found.length - a.found.length || b.titleHits - a.titleHits || a.recipe.title.localeCompare(b.recipe.title, "fr"));
   const webQuery = encodeURIComponent(`recette facile rapide avec ${wanted.join(" ")}`);
-  results.classList.remove("hidden");
-  results.innerHTML = `
-    <h4>${matches.length ? "Dans votre carnet" : "Aucune recette du carnet avec ces ingrédients"}</h4>
-    ${matches.slice(0, 8).map(({ recipe, found, missing }) => `
-      <button class="frigo-result" type="button" data-frigo-recipe="${escapeHtml(recipe.id)}">
-        <strong>${escapeHtml(recipe.title)}</strong>
-        <span>${found.length}/${wanted.length} ingrédient${found.length > 1 ? "s" : ""} trouvé${found.length > 1 ? "s" : ""}${missing.length ? ` · il manque : ${escapeHtml(missing.join(", "))}` : " · tout y est !"}</span>
-      </button>`).join("")}
-    <a class="button button-outline frigo-web" href="https://www.google.com/search?q=${webQuery}" target="_blank" rel="noopener noreferrer">Chercher des recettes simples sur le web ↗</a>`;
-  results.querySelectorAll("[data-frigo-recipe]").forEach((button) => button.addEventListener("click", () => openRecipe(button.dataset.frigoRecipe)));
+  window.open(`https://www.google.com/search?q=${webQuery}`, "_blank", "noopener,noreferrer");
 }
-
 function renderRecipes() {
   const query = document.getElementById("recipe-search").value.trim().toLocaleLowerCase("fr");
   const visible = recipes.filter((recipe) => {
