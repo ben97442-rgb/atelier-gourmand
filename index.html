@@ -103,7 +103,19 @@
           <button class="filter-chip" data-category="Desserts">Desserts</button>
           <button class="filter-chip" data-category="Petit-déjeuner">Petit-déjeuner</button>
           <button class="filter-chip" data-category="Boissons">Boissons</button>
+          <button class="filter-chip" data-category="Accompagnements">Accompagnements</button>
         </div>
+        <section class="frigo-card" aria-labelledby="frigo-title">
+          <div>
+            <h3 id="frigo-title">🧊 Dans mon frigo</h3>
+            <p>Écrivez 2 ou 3 ingrédients que vous avez, séparés par des virgules. L’application cherche d’abord dans votre carnet.</p>
+          </div>
+          <form class="frigo-form" id="frigo-form">
+            <label class="frigo-field"><span>Mes ingrédients</span><input id="frigo-ingredients" type="text" placeholder="Ex. poulet, courgette, crème" autocomplete="off"></label>
+            <button class="button button-primary" type="submit">Que cuisiner ?</button>
+          </form>
+          <div class="frigo-results hidden" id="frigo-results" aria-live="polite"></div>
+        </section>
         <div class="recipe-grid" id="recipe-grid"></div>
         <div class="empty-state hidden" id="recipe-empty">
           <span>🍋</span><h3>Rien par ici pour l’instant</h3><p>Essayez un autre mot-clé ou ajoutez votre première recette.</p>
@@ -117,7 +129,7 @@
           <div class="form-main">
             <label class="field-label">Nom de la recette<input name="title" required maxlength="90" placeholder="Ex. Tarte aux pommes de mamie"></label>
             <div class="form-row">
-              <label class="field-label">Catégorie<select name="category"><option>Plats</option><option>Entrées</option><option>Desserts</option><option>Petit-déjeuner</option><option>Boissons</option></select></label>
+              <label class="field-label">Catégorie<select name="category"><option>Plats</option><option>Entrées</option><option>Desserts</option><option>Petit-déjeuner</option><option>Boissons</option><option>Accompagnements</option></select></label>
               <label class="field-label">Nombre de portions<input name="servings" type="number" min="1" max="30" value="4" required></label>
             </div>
             <div class="form-row">
@@ -151,7 +163,7 @@
           <div class="import-intro"><span class="import-icon">↧</span><div><h2>Importer une recette</h2><p>Collez un lien et ajoutez les informations que vous souhaitez garder.</p></div></div>
           <form id="import-form" class="import-form">
             <label class="field-label">Nom de la recette<input name="title" required maxlength="90" placeholder="Ex. Les cookies de @moncomptepréféré"></label>
-            <label class="field-label">Catégorie<select name="category"><option>Plats</option><option>Entrées</option><option>Desserts</option><option>Petit-déjeuner</option><option>Boissons</option></select></label>
+            <label class="field-label">Catégorie<select name="category"><option>Plats</option><option>Entrées</option><option>Desserts</option><option>Petit-déjeuner</option><option>Boissons</option><option>Accompagnements</option></select></label>
             <label class="field-label">Lien de la publication <span class="optional">facultatif</span><input name="sourceUrl" type="url" placeholder="https://…"></label>
             <label class="field-label">Lien vidéo YouTube ou TikTok <span class="optional">facultatif</span><input name="videoUrl" type="url" placeholder="https://youtu.be/… ou https://www.tiktok.com/@…/video/…"></label>
             <div class="import-photo">

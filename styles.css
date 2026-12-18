@@ -82,6 +82,8 @@ h1 em { color: #628364; font-weight: 500; }
 .category-desserts { --recipe-category-color: #db2777; --recipe-category-pale: #fce7f3; }
 .category-petit-dejeuner { --recipe-category-color: #d97706; --recipe-category-pale: #fef3c7; }
 .category-boissons { --recipe-category-color: #0284c7; --recipe-category-pale: #e0f2fe; }
+.category-accompagnements { --recipe-category-color: #65a30d; --recipe-category-pale: #ecfccb; }
+.cover-accompagnements { background: #eef3df; }
 .recipe-cover { position: relative; display: grid; height: 166px; place-items: center; overflow: hidden; background: #eee9dc; }
 .recipe-cover::before, .recipe-cover::after { position: absolute; content: ""; border: 1px solid #ffffff5c; border-radius: 50%; }
 .recipe-cover::before { width: 208px; height: 208px; }
@@ -489,3 +491,18 @@ h1 em { color: #628364; font-weight: 500; }
   .checkout-form { align-items: stretch; flex-direction: column; }
   .checkout-form .button { width: 100%; }
 }
+
+.frigo-card { margin: 0 0 22px; padding: 20px 22px; border: 1px solid #dfe8d8; border-radius: 12px; background: linear-gradient(112deg, #f4f8ee, #fffefa); }
+.frigo-card h3 { margin: 0 0 6px; font-family: var(--serif); font-size: 21px; }
+.frigo-card p { margin: 0 0 14px; color: #778177; font-size: 12px; line-height: 1.55; }
+.frigo-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.frigo-field { display: grid; flex: 1 1 280px; gap: 7px; color: #49564c; font-size: 11px; font-weight: 700; }
+.frigo-field input { width: 100%; padding: 11px 12px; border: 1px solid #dfe5dc; border-radius: 7px; background: #fff; font-size: 13px; }
+.frigo-results { display: grid; gap: 8px; margin-top: 16px; }
+.frigo-results h4 { margin: 0; color: var(--green-dark); font-size: 13px; }
+.frigo-result { display: grid; gap: 3px; padding: 11px 13px; border: 1px solid #e3eadc; border-radius: 8px; background: #fff; text-align: left; }
+.frigo-result:hover { border-color: #65a30d; }
+.frigo-result strong { color: #34443a; font-family: var(--serif); font-size: 16px; }
+.frigo-result span { color: #778177; font-size: 11px; }
+.frigo-web { justify-self: start; margin-top: 4px; text-decoration: none; }
+@media (max-width: 740px) { .frigo-card { padding: 17px 15px; } .frigo-form .button { width: 100%; } }

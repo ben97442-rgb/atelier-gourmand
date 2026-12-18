@@ -683,7 +683,8 @@ function detectRecipeCategory(title, schemaCategory = "") {
     { name: "Desserts", keywords: ["cookie", "cookies", "gateau", "gateaux", "tarte", "tartes", "mousse", "mousses", "flan", "flans", "glace", "glaces", "crepe", "crepes", "muffin", "muffins", "brownie", "brownies"] },
     { name: "Entrées", keywords: ["salade", "salades", "veloute", "veloutes", "soupe", "soupes", "verrine", "verrines", "samoussa", "samoussas", "bouchon", "bouchons"] },
     { name: "Boissons", keywords: ["smoothie", "smoothies", "jus", "cocktail", "cocktails", "rhum"] },
-    { name: "Petit-déjeuner", keywords: ["brioche", "brioches", "pancake", "pancakes", "porridge", "poridgze"] }
+    { name: "Petit-déjeuner", keywords: ["brioche", "brioches", "pancake", "pancakes", "porridge", "poridgze"] },
+    { name: "Accompagnements", keywords: ["rougail", "mayonnaise", "achard", "achards", "garniture", "garnitures", "sauce", "sauces", "vinaigrette", "piment", "condiment", "condiments"] }
   ];
 
   for (const category of categories) {
@@ -696,6 +697,7 @@ function detectRecipeCategory(title, schemaCategory = "") {
     { name: "Entrées", keywords: ["entree", "entrees", "appetizer", "appetizers", "starter", "starters"] },
     { name: "Boissons", keywords: ["boisson", "boissons", "beverage", "beverages", "drink", "drinks"] },
     { name: "Petit-déjeuner", keywords: ["petit", "dejeuner", "breakfast", "brunch"] },
+    { name: "Accompagnements", keywords: ["accompagnement", "accompagnements", "side", "sidedish"] },
     { name: "Plats", keywords: ["plat", "plats", "main", "course"] }
   ];
   return schemaMappings.find((category) => category.keywords.some((keyword) => schemaTokens.has(keyword)))?.name || "";
@@ -1100,6 +1102,55 @@ function isNewRecipe(recipe) {
   return Number.isFinite(createdAt) && age >= 0 && age <= 7 * 24 * 60 * 60 * 1000;
 }
 
+
+let screenWakeLock = null;
+async function keepScreenAwake() {
+  if (!("wakeLock" in navigator) || screenWakeLock) return;
+  try {
+    screenWakeLock = await navigator.wakeLock.request("screen");
+    screenWakeLock.addEventListener("release", () => { screenWakeLock = null; });
+  } catch (error) {
+    console.warn("Impossible de maintenir l’écran allumé.", error);
+  }
+}
+async function releaseScreenWakeLock() {
+  const lock = screenWakeLock;
+  screenWakeLock = null;
+  try { await lock?.release(); } catch {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && document.getElementById("recipe-dialog")?.open) keepScreenAwake();
+});
+
+function normalizeIngredientText(value) {
+  return String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/œ/g, "oe").toLocaleLowerCase("fr");
+}
+function searchFridgeRecipes(rawIngredients) {
+  const wanted = rawIngredients.split(/[,;]+/).map((item) => normalizeIngredientText(item).trim()).filter((item) => item.length >= 2);
+  const results = document.getElementById("frigo-results");
+  if (!wanted.length) {
+    results.classList.remove("hidden");
+    results.innerHTML = "<p>Écrivez au moins un ingrédient, par exemple : poulet, courgette, crème.</p>";
+    return;
+  }
+  const matches = recipes.map((recipe) => {
+    const haystack = normalizeIngredientText([recipe.title, ...(recipe.ingredients || [])].join(" "));
+    const found = wanted.filter((item) => haystack.includes(item));
+    return { recipe, found, missing: wanted.filter((item) => !found.includes(item)) };
+  }).filter((item) => item.found.length).sort((a, b) => b.found.length - a.found.length || a.recipe.title.localeCompare(b.recipe.title, "fr"));
+  const webQuery = encodeURIComponent(`recette facile rapide avec ${wanted.join(" ")}`);
+  results.classList.remove("hidden");
+  results.innerHTML = `
+    <h4>${matches.length ? "Dans votre carnet" : "Aucune recette du carnet avec ces ingrédients"}</h4>
+    ${matches.slice(0, 8).map(({ recipe, found, missing }) => `
+      <button class="frigo-result" type="button" data-frigo-recipe="${escapeHtml(recipe.id)}">
+        <strong>${escapeHtml(recipe.title)}</strong>
+        <span>${found.length}/${wanted.length} ingrédient${found.length > 1 ? "s" : ""} trouvé${found.length > 1 ? "s" : ""}${missing.length ? ` · il manque : ${escapeHtml(missing.join(", "))}` : " · tout y est !"}</span>
+      </button>`).join("")}
+    <a class="button button-outline frigo-web" href="https://www.google.com/search?q=${webQuery}" target="_blank" rel="noopener noreferrer">Chercher des recettes simples sur le web ↗</a>`;
+  results.querySelectorAll("[data-frigo-recipe]").forEach((button) => button.addEventListener("click", () => openRecipe(button.dataset.frigoRecipe)));
+}
+
 function renderRecipes() {
   const query = document.getElementById("recipe-search").value.trim().toLocaleLowerCase("fr");
   const visible = recipes.filter((recipe) => {
@@ -1313,6 +1364,7 @@ function openRecipe(id) {
   if (!recipe) return;
   if (activeRecipeId !== id) activeStepIndex = 0;
   activeRecipeId = id;
+  keepScreenAwake();
   document.getElementById("recipe-detail").classList.remove("hidden");
   document.getElementById("recipe-edit-panel").classList.add("hidden");
   document.getElementById("recipe-dialog").setAttribute("aria-labelledby", "dialog-title");
@@ -3935,6 +3987,11 @@ document.querySelector('#import-form [name="photoUrl"]').addEventListener("chang
   });
 });
 
+document.getElementById("frigo-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  searchFridgeRecipes(document.getElementById("frigo-ingredients").value);
+});
+
 document.getElementById("recipe-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -4549,6 +4606,7 @@ document.getElementById("owner-logout-button").addEventListener("click", async (
 });
 document.getElementById("sync-local-button").addEventListener("click", publishLocalRecipes);
 document.getElementById("recipe-dialog").addEventListener("close", () => {
+  releaseScreenWakeLock();
   if (document.getElementById("step-mode").open) document.getElementById("step-mode").close();
   if (stopReviewsListener) stopReviewsListener();
   stopReviewsListener = null;
