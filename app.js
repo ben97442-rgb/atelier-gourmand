@@ -1133,11 +1133,18 @@ function searchFridgeRecipes(rawIngredients) {
     results.innerHTML = "<p>Écrivez au moins un ingrédient, par exemple : poulet, courgette, crème.</p>";
     return;
   }
+  const singular = (word) => word.length > 3 ? word.replace(/(aux|eaux)$/, "al").replace(/[sx]$/, "") : word;
+  const tokensOf = (text) => normalizeIngredientText(text).split(/[^a-z0-9]+/).filter((word) => word.length >= 3 && !["de", "du", "des", "la", "le", "les", "un", "une", "avec", "pour"].includes(word)).map(singular);
   const matches = recipes.map((recipe) => {
-    const haystack = normalizeIngredientText([recipe.title, ...(recipe.ingredients || [])].join(" "));
-    const found = wanted.filter((item) => haystack.includes(item));
-    return { recipe, found, missing: wanted.filter((item) => !found.includes(item)) };
-  }).filter((item) => item.found.length).sort((a, b) => b.found.length - a.found.length || a.recipe.title.localeCompare(b.recipe.title, "fr"));
+    const haystackTokens = new Set(tokensOf([recipe.title, ...(recipe.ingredients || [])].join(" ")));
+    const titleTokens = new Set(tokensOf(recipe.title));
+    const found = wanted.filter((item) => {
+      const words = tokensOf(item);
+      return words.length && words.every((word) => haystackTokens.has(word));
+    });
+    const titleHits = wanted.filter((item) => tokensOf(item).some((word) => titleTokens.has(word))).length;
+    return { recipe, found, titleHits, missing: wanted.filter((item) => !found.includes(item)) };
+  }).filter((item) => item.found.length).sort((a, b) => b.found.length - a.found.length || b.titleHits - a.titleHits || a.recipe.title.localeCompare(b.recipe.title, "fr"));
   const webQuery = encodeURIComponent(`recette facile rapide avec ${wanted.join(" ")}`);
   results.classList.remove("hidden");
   results.innerHTML = `
