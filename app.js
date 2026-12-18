@@ -1132,7 +1132,7 @@ function searchFridgeRecipes(rawIngredients) {
     return;
   }
   const webQuery = encodeURIComponent(`recette facile rapide avec ${wanted.join(" ")}`);
-  window.open(`https://www.google.com/search?q=${webQuery}`, "_blank", "noopener,noreferrer");
+  window.location.href = `https://www.google.com/search?q=${webQuery}`;
 }
 function renderRecipes() {
   const query = document.getElementById("recipe-search").value.trim().toLocaleLowerCase("fr");
